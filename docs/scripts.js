@@ -1652,10 +1652,10 @@
                     row('Median Delo', s => fmtDelo(s.median)),
                     row(`Best-${TR_BEST_N} avg Delo`, s => fmtDelo(s.bestAvg)),
                     row(`Best-${TR_BEST_N} median Delo`, s => fmtDelo(s.bestMedian)),
-                    row('Avg rank, last set', s => rankCell(s.difficulty?.lastSet, 'avgRank')),
-                    row('Median rank, last set', s => rankCell(s.difficulty?.lastSet, 'medianRank')),
-                    row('Avg rank, this set so far', s => rankCell(s.difficulty?.thisSet, 'avgRank')),
-                    row('Median rank, this set so far', s => rankCell(s.difficulty?.thisSet, 'medianRank')),
+                    row('Avg rank: preceding set', s => rankCell(s.difficulty?.lastSet, 'avgRank')),
+                    row('Median rank: preceding set', s => rankCell(s.difficulty?.lastSet, 'medianRank')),
+                    row("Avg rank: tournament's set", s => rankCell(s.difficulty?.thisSet, 'avgRank')),
+                    row("Median rank: tournament's set", s => rankCell(s.difficulty?.thisSet, 'medianRank')),
                     row('Rated', s => `${s.rated}/${s.total}`),
                 ].join('');
 
@@ -1765,9 +1765,9 @@
                     lines.push(`Median Delo: ${fmtDelo(s.median)}`);
                     lines.push(`Best-${TR_BEST_N} avg Delo: ${fmtDelo(s.bestAvg)}`);
                     lines.push(`Best-${TR_BEST_N} median Delo: ${fmtDelo(s.bestMedian)}`);
-                    for (const [label, d] of [['last set', s.difficulty?.lastSet], ['this set so far', s.difficulty?.thisSet]]) {
+                    for (const [label, d] of [['preceding set', s.difficulty?.lastSet], ["tournament's set", s.difficulty?.thisSet]]) {
                         if (!d?.total) continue;
-                        lines.push(`Difficulty, ${label} (${d.setName}): ${ordinal(d.avgRank)} of ${d.total} by avg, ${ordinal(d.medianRank)} by median`);
+                        lines.push(`Difficulty: ${label} (${d.setName}): ${ordinal(d.avgRank)} of ${d.total} by avg, ${ordinal(d.medianRank)} by median`);
                     }
                     lines.push(`Rated: ${s.rated}/${s.total}`);
                     return lines.join('\n');
