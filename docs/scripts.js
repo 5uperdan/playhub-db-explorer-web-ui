@@ -35,6 +35,25 @@
             // to the competitions table aliased as `c`.
             const SET_CHAMP_ONLY = 'c.set_championship_type_uuid IS NOT NULL';
 
+            // Older DB files predate competitions.top_8_mean_delo / top_8_median_delo, and
+            // selecting a missing column throws. Cached per loaded database.
+            let hasTop8Columns = null;
+
+            function dbHasTop8Columns() {
+                if (hasTop8Columns === null) {
+                    hasTop8Columns = trHasColumn('competitions', 'top_8_mean_delo')
+                        && trHasColumn('competitions', 'top_8_median_delo');
+                }
+                return hasTop8Columns;
+            }
+
+            /** SELECT-list fragment for the two columns, or NULLs when the DB lacks them. */
+            function top8Select() {
+                return dbHasTop8Columns()
+                    ? 'c.top_8_mean_delo, c.top_8_median_delo'
+                    : 'NULL AS top_8_mean_delo, NULL AS top_8_median_delo';
+            }
+
             // ═══════════════════════════════════════════════════════════
             //  Database loading
             // ═══════════════════════════════════════════════════════════
@@ -65,6 +84,7 @@
                 document.getElementById('upload-error').style.display = 'none';
                 document.getElementById('upload-screen').style.display = 'none';
                 document.getElementById('app').style.display = 'block';
+                hasTop8Columns = null;
                 resetTournamentComparison();
                 renderCompetitions();
             }
@@ -165,6 +185,7 @@
       c.name,
       c.start_date,
       c.attended_player_count,
+      ${top8Select()},
       v.name AS venue_name,
       p.name AS winner_name
     FROM competitions c
@@ -179,7 +200,7 @@
                 const countEl = document.getElementById('comp-count');
 
                 if (!rows.length) {
-                    tbody.innerHTML = `<tr><td colspan="5" class="empty">No competitions found</td></tr>`;
+                    tbody.innerHTML = `<tr><td colspan="7" class="empty">No competitions found</td></tr>`;
                     countEl.textContent = '';
                     return;
                 }
@@ -196,6 +217,8 @@
       <td>${nameCell}</td>
       <td>${esc(r.venue_name) || '<span class="muted">—</span>'}</td>
       <td style="text-align:right">${r.attended_player_count ?? '<span class="muted">—</span>'}</td>
+      <td style="text-align:right">${r.top_8_mean_delo == null ? '<span class="muted">—</span>' : fmtDelo(r.top_8_mean_delo)}</td>
+      <td style="text-align:right">${r.top_8_median_delo == null ? '<span class="muted">—</span>' : fmtDelo(r.top_8_median_delo)}</td>
       <td>${esc(r.winner_name) || '<span class="muted">—</span>'}</td>
     </tr>`;
                 }).join('');
@@ -1230,10 +1253,12 @@
 
             // ── Comparison state ──
             // The tournaments being compared, in the order added. Each entry is
-            //   { eventId, status: 'loading' | 'ok' | 'error', error, meta, players, stats }
-            // meta is { name, venue, date }. Players come from the live registrations API,
-            // so they are current even when the uploaded database file is old; ratings
-            // come from the database.
+            //   { eventId, status: 'loading' | 'ok' | 'error', error, meta, players, stats, source }
+            // meta is { name, venue, date }. source is 'db' for completed events, which are
+            // built entirely from the database (trStoredField) without touching Play Hub, or
+            // 'live' for the rest, whose players come from the live registrations API so they
+            // are current even when the uploaded file is old. Ratings always come from the
+            // database.
             let trEvents = [];
             let trSelectedId = null;
             // The card list is rebuilt only when this changes, so a slow load finishing
@@ -1262,8 +1287,9 @@
              * inclusive boundaries; ri.rank is null outside the top third of the pool,
              * which is below every tier anyway.
              *
-             * Returns { total, rated, tiers, median, topAvg, topN }. topN is how many
-             * ratings topAvg actually averages — fewer than requested in a thin field.
+             * Returns { total, rated, tiers, median, topAvg, topMedian, topN }. topN is how
+             * many ratings topAvg/topMedian actually cover — fewer than requested in a thin
+             * field.
              */
             function computeFieldStats(players, topN = 8) {
                 const tiers = { elite: [], subElite: [], excellent: [], great: [] };
@@ -1281,12 +1307,15 @@
                 }
                 const sorted = [...ratings].sort((a, b) => a - b);
                 const n = sorted.length;
-                const median = n === 0 ? null
-                    : n % 2 === 1 ? sorted[(n - 1) / 2]
-                    : (sorted[n / 2 - 1] + sorted[n / 2]) / 2;
+                const medianOf = xs => xs.length === 0 ? null
+                    : xs.length % 2 === 1 ? xs[(xs.length - 1) / 2]
+                    : (xs[xs.length / 2 - 1] + xs[xs.length / 2]) / 2;
                 const top = sorted.slice(-topN);
                 const topAvg = top.length ? top.reduce((a, b) => a + b, 0) / top.length : null;
-                return { total: players.length, rated: n, tiers, median, topAvg, topN: top.length };
+                return {
+                    total: players.length, rated: n, tiers, median: medianOf(sorted),
+                    topAvg, topMedian: medianOf(top), topN: top.length,
+                };
             }
 
             function trHasColumn(table, column) {
@@ -1300,6 +1329,57 @@
                     LEFT JOIN venues v ON v.ph_uuid = c.venue_uuid
                     WHERE c.ph_event_id = ?`, [Number(eventId)]);
                 return rows.length ? { name: rows[0].name, venue: rows[0].venue_name, date: rows[0].start_date } : null;
+            }
+
+            /**
+             * A completed event's field from the database alone: { players, stats }, or null
+             * if it has to be fetched from Play Hub.
+             *
+             * Used when update-ratings has stored the event's top-8 Delo, or has
+             * deliberately left it null because fewer than 8 people played. The stored
+             * figures are ratings going INTO the event, so they replace the ones
+             * computeFieldStats derives from current ratings.
+             */
+            function trStoredField(eventId) {
+                if (!dbHasTop8Columns()) return null;
+                const comp = query(`
+                    SELECT c.uuid, c.is_complete, c.top_8_mean_delo, c.top_8_median_delo
+                    FROM competitions c
+                    WHERE c.ph_event_id = ? AND ${SET_CHAMP_ONLY}`, [Number(eventId)])[0];
+                if (!comp) return null;
+
+                const inMatches = `
+                    SELECT player_a_uuid AS player_uuid FROM matches WHERE competition_uuid = ?
+                    UNION
+                    SELECT player_b_uuid FROM matches WHERE competition_uuid = ?`;
+                if (comp.top_8_mean_delo == null) {
+                    const played = query(`SELECT COUNT(*) AS n FROM (${inMatches})`, [comp.uuid, comp.uuid])[0].n;
+                    const tooSmall = comp.is_complete && played > 0 && played < TR_TOP_N;
+                    if (!tooSmall) return null;
+                }
+
+                // Match players are included because the partial-anon database deletes
+                // anonymised players' competition_results; without them the field comes up short.
+                const players = query(`
+                    SELECT p.uuid, p.name
+                    FROM (SELECT player_uuid FROM competition_results WHERE competition_uuid = ?
+                          UNION ${inMatches}) f
+                    JOIN players p ON p.uuid = f.player_uuid
+                    LEFT JOIN competition_results cr
+                      ON cr.player_uuid = p.uuid AND cr.competition_uuid = ?
+                    ORDER BY cr.position IS NULL, CAST(LTRIM(cr.position, '=') AS INTEGER), LOWER(p.name)`,
+                    [comp.uuid, comp.uuid, comp.uuid, comp.uuid])
+                    .map(p => ({ displayName: p.name, name: p.name, uuid: p.uuid, ri: fetchRatingInfo(p.uuid) }));
+
+                return {
+                    players,
+                    stats: {
+                        ...computeFieldStats(players, TR_TOP_N),
+                        topAvg: comp.top_8_mean_delo,
+                        topMedian: comp.top_8_median_delo,
+                        topN: TR_TOP_N,
+                    },
+                };
             }
 
             /** Best effort, for events added by URL that the pipeline hasn't imported. */
@@ -1350,7 +1430,7 @@
                 }
                 const entry = {
                     eventId, status: 'loading', error: null,
-                    meta: trEventMetaFromDb(eventId), players: [], stats: null,
+                    meta: trEventMetaFromDb(eventId), players: [], stats: null, source: null,
                 };
                 trEvents.push(entry);
                 trSelectedId = eventId;
@@ -1358,8 +1438,15 @@
             }
 
             async function loadTournamentEntry(entry) {
-                entry.status = 'loading';
                 entry.error = null;
+                const stored = trStoredField(entry.eventId);
+                if (stored) {
+                    Object.assign(entry, stored, { status: 'ok', source: 'db' });
+                    renderTournamentReport();
+                    return;
+                }
+                entry.status = 'loading';
+                entry.source = 'live';
                 renderTournamentReport();
                 try {
                     if (!entry.meta) entry.meta = await trEventMetaFromApi(entry.eventId);
@@ -1453,6 +1540,9 @@
                     return `<tr><th scope="row"${labelStyle}>${label}</th>${cells}</tr>`;
                 };
 
+                const topCell = (v, s) => v == null ? '—'
+                    : `${fmtDelo(v)}${s.topN < TR_TOP_N ? ` <span class="muted">(top ${s.topN})</span>` : ''}`;
+
                 const rows = [
                     row('Players', s => s.total),
                     ...TR_TIERS.map(t => row(
@@ -1461,8 +1551,8 @@
                         ` style="color:${t.color}"`,
                     )),
                     row('Median Delo', s => fmtDelo(s.median)),
-                    row(`Top-${TR_TOP_N} avg Delo`, s => s.topAvg == null ? '—'
-                        : `${fmtDelo(s.topAvg)}${s.topN < TR_TOP_N ? ` <span class="muted">(top ${s.topN})</span>` : ''}`),
+                    row(`Top-${TR_TOP_N} avg Delo`, s => topCell(s.topAvg, s)),
+                    row(`Top-${TR_TOP_N} median Delo`, s => topCell(s.topMedian, s)),
                     row('Rated', s => `${s.rated}/${s.total}`),
                 ].join('');
 
@@ -1478,7 +1568,8 @@
                 <div class="table-wrap"><table class="tr-compare">
                   <thead><tr><th></th>${heads}</tr></thead>
                   <tbody>${rows}</tbody>
-                </table></div>`;
+                </table></div>
+                ${trEvents.some(e => e.source === 'db') ? `<p class="tr-note">For completed events, the Top-${TR_TOP_N} figures are ratings going into the event. Everything else uses current ratings.</p>` : ''}`;
             }
 
             function trPlayerCardHtml(pl) {
@@ -1569,6 +1660,7 @@
                     TR_TIERS.forEach(t => lines.push(`${t.label} (${t.range}): ${s.tiers[t.key].length}`));
                     lines.push(`Median Delo: ${fmtDelo(s.median)}`);
                     lines.push(`Top-${s.topN || TR_TOP_N} avg Delo: ${fmtDelo(s.topAvg)}`);
+                    lines.push(`Top-${s.topN || TR_TOP_N} median Delo: ${fmtDelo(s.topMedian)}`);
                     lines.push(`Rated: ${s.rated}/${s.total}`);
                     return lines.join('\n');
                 }).join('\n\n');

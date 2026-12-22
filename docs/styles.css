@@ -815,6 +815,12 @@
             color: #64748b;
         }
 
+        .tr-note {
+            margin: 0.5rem 0 0;
+            font-size: 0.8rem;
+            color: #64748b;
+        }
+
         .tr-cards-title {
             margin: 0 0 0.6rem;
             font-size: 0.95rem;

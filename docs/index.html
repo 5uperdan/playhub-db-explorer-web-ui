@@ -74,6 +74,8 @@
                             <th>Competition</th>
                             <th>Venue</th>
                             <th style="text-align:right">Players</th>
+                            <th style="text-align:right" title="Mean Delo of the 8 highest-rated players going into the event. Blank for fewer than 8 players.">Top-8 avg Delo</th>
+                            <th style="text-align:right" title="Median Delo of the 8 highest-rated players going into the event. Blank for fewer than 8 players.">Top-8 median Delo</th>
                             <th>Winner</th>
                         </tr>
                     </thead>
@@ -213,8 +215,8 @@
             <div style="max-width:720px;margin-bottom:1.5rem">
                 <p style="color:#64748b;font-size:0.9rem;margin-bottom:1rem">
                     Compare the fields at one or more tournaments. Pick events from your database, or add any
-                    Play Hub event by URL. Player lists are fetched live, so they're current even if your database
-                    file is old; ratings come from your database.
+                    Play Hub event by URL. Completed events come entirely from your database; for anything else the
+                    player list is fetched live from Play Hub and rated from your database.
                 </p>
                 <div class="tr-search-wrap">
                     <input id="tr-search" type="search" autocomplete="off"
