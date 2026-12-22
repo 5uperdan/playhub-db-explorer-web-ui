@@ -174,7 +174,48 @@
                 renderCompetitions();
             });
 
+            // Numbers sort highest first on the first click, text and dates A–Z / oldest first.
+            const COMP_NUMERIC_COLS = new Set(['attended_player_count', 'best_8_mean_delo', 'best_8_median_delo']);
+            let compSort = { col: 'start_date', dir: 'asc' };
+
+            document.querySelectorAll('#comp-table th[data-sort]').forEach(th => {
+                th.addEventListener('click', () => {
+                    const col = th.dataset.sort;
+                    const dir = compSort.col === col
+                        ? (compSort.dir === 'asc' ? 'desc' : 'asc')
+                        : (COMP_NUMERIC_COLS.has(col) ? 'desc' : 'asc');
+                    compSort = { col, dir };
+                    renderCompetitions();
+                });
+            });
+
+            /** Sorts in place. Blanks go last either way; ties keep the query's date order. */
+            function sortCompetitions(rows) {
+                const { col, dir } = compSort;
+                const sign = dir === 'asc' ? 1 : -1;
+                const isBlank = v => v == null || v === '';
+                rows.sort((a, b) => {
+                    const va = a[col], vb = b[col];
+                    if (isBlank(va) || isBlank(vb)) return isBlank(va) - isBlank(vb);
+                    return sign * (COMP_NUMERIC_COLS.has(col)
+                        ? va - vb
+                        : va.localeCompare(vb, undefined, { sensitivity: 'base', numeric: true }));
+                });
+            }
+
+            function renderCompSortArrows() {
+                document.querySelectorAll('#comp-table th[data-sort]').forEach(th => {
+                    const active = th.dataset.sort === compSort.col;
+                    th.querySelector('.sort-arrow')?.remove();
+                    th.removeAttribute('aria-sort');
+                    if (!active) return;
+                    th.setAttribute('aria-sort', compSort.dir === 'asc' ? 'ascending' : 'descending');
+                    th.insertAdjacentHTML('beforeend', `<span class="sort-arrow">${compSort.dir === 'asc' ? ' ▲' : ' ▼'}</span>`);
+                });
+            }
+
             function renderCompetitions() {
+                renderCompSortArrows();
                 const pattern = `%${compFilter.toLowerCase()}%`;
 
                 // Subquery for winner avoids fan-out if multiple players share position 1
@@ -195,6 +236,7 @@
       AND (LOWER(c.name) LIKE ? OR LOWER(COALESCE(v.name, '')) LIKE ?)
     ORDER BY c.start_date ASC, c.name ASC
   `, [pattern, pattern]);
+                sortCompetitions(rows);
 
                 const tbody = document.getElementById('comp-tbody');
                 const countEl = document.getElementById('comp-count');

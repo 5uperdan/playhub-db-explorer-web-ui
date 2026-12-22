@@ -294,6 +294,16 @@
             font-size: 0.9rem;
         }
 
+        thead th[data-sort] {
+            cursor: pointer;
+            user-select: none;
+        }
+
+        thead th[data-sort]:hover,
+        thead th[aria-sort] {
+            color: #1e293b;
+        }
+
         thead th {
             background: #f8fafc;
             text-align: left;
