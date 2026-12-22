@@ -1358,17 +1358,16 @@
                     if (!tooSmall) return null;
                 }
 
-                // Match players are included because the partial-anon database deletes
-                // anonymised players' competition_results; without them the field comes up short.
+                // The field is whoever has a match, which is also what attended_player_count
+                // holds.
                 const players = query(`
                     SELECT p.uuid, p.name
-                    FROM (SELECT player_uuid FROM competition_results WHERE competition_uuid = ?
-                          UNION ${inMatches}) f
+                    FROM (${inMatches}) f
                     JOIN players p ON p.uuid = f.player_uuid
                     LEFT JOIN competition_results cr
                       ON cr.player_uuid = p.uuid AND cr.competition_uuid = ?
                     ORDER BY cr.position IS NULL, CAST(LTRIM(cr.position, '=') AS INTEGER), LOWER(p.name)`,
-                    [comp.uuid, comp.uuid, comp.uuid, comp.uuid])
+                    [comp.uuid, comp.uuid, comp.uuid])
                     .map(p => ({ displayName: p.name, name: p.name, uuid: p.uuid, ri: fetchRatingInfo(p.uuid) }));
 
                 return {
