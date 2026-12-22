@@ -35,23 +35,23 @@
             // to the competitions table aliased as `c`.
             const SET_CHAMP_ONLY = 'c.set_championship_type_uuid IS NOT NULL';
 
-            // Older DB files predate competitions.top_8_mean_delo / top_8_median_delo, and
+            // Older DB files predate competitions.best_8_mean_delo / best_8_median_delo, and
             // selecting a missing column throws. Cached per loaded database.
-            let hasTop8Columns = null;
+            let hasBest8Columns = null;
 
-            function dbHasTop8Columns() {
-                if (hasTop8Columns === null) {
-                    hasTop8Columns = trHasColumn('competitions', 'top_8_mean_delo')
-                        && trHasColumn('competitions', 'top_8_median_delo');
+            function dbHasBest8Columns() {
+                if (hasBest8Columns === null) {
+                    hasBest8Columns = trHasColumn('competitions', 'best_8_mean_delo')
+                        && trHasColumn('competitions', 'best_8_median_delo');
                 }
-                return hasTop8Columns;
+                return hasBest8Columns;
             }
 
             /** SELECT-list fragment for the two columns, or NULLs when the DB lacks them. */
-            function top8Select() {
-                return dbHasTop8Columns()
-                    ? 'c.top_8_mean_delo, c.top_8_median_delo'
-                    : 'NULL AS top_8_mean_delo, NULL AS top_8_median_delo';
+            function best8Select() {
+                return dbHasBest8Columns()
+                    ? 'c.best_8_mean_delo, c.best_8_median_delo'
+                    : 'NULL AS best_8_mean_delo, NULL AS best_8_median_delo';
             }
 
             // ═══════════════════════════════════════════════════════════
@@ -84,7 +84,7 @@
                 document.getElementById('upload-error').style.display = 'none';
                 document.getElementById('upload-screen').style.display = 'none';
                 document.getElementById('app').style.display = 'block';
-                hasTop8Columns = null;
+                hasBest8Columns = null;
                 resetTournamentComparison();
                 renderCompetitions();
             }
@@ -185,7 +185,7 @@
       c.name,
       c.start_date,
       c.attended_player_count,
-      ${top8Select()},
+      ${best8Select()},
       v.name AS venue_name,
       p.name AS winner_name
     FROM competitions c
@@ -217,8 +217,8 @@
       <td>${nameCell}</td>
       <td>${esc(r.venue_name) || '<span class="muted">—</span>'}</td>
       <td style="text-align:right">${r.attended_player_count ?? '<span class="muted">—</span>'}</td>
-      <td style="text-align:right">${r.top_8_mean_delo == null ? '<span class="muted">—</span>' : fmtDelo(r.top_8_mean_delo)}</td>
-      <td style="text-align:right">${r.top_8_median_delo == null ? '<span class="muted">—</span>' : fmtDelo(r.top_8_median_delo)}</td>
+      <td style="text-align:right">${r.best_8_mean_delo == null ? '<span class="muted">—</span>' : fmtDelo(r.best_8_mean_delo)}</td>
+      <td style="text-align:right">${r.best_8_median_delo == null ? '<span class="muted">—</span>' : fmtDelo(r.best_8_median_delo)}</td>
       <td>${esc(r.winner_name) || '<span class="muted">—</span>'}</td>
     </tr>`;
                 }).join('');
@@ -1277,7 +1277,8 @@
                 { key: 'great',     label: 'Great',     range: '10–25%', color: '#059669' },
             ];
             // Events of 17+ players cut to a Top 8, so this is the field you'd have to beat.
-            const TR_TOP_N = 8;
+            // Called "best 8", never "top 8": these are the highest-rated players, not the top cut.
+            const TR_BEST_N = 8;
             // DEFAULT_PLAYER_RATING in the pipeline's db.py.
             const TR_DEFAULT_RATING = 1000;
 
@@ -1289,12 +1290,12 @@
              * inclusive boundaries; ri.rank is null outside the top third of the pool,
              * which is below every tier anyway.
              *
-             * Returns { total, rated, tiers, median, topAvg, topMedian }. topAvg/topMedian
-             * follow the pipeline's rule for competitions.top_8_*_delo, so live and stored
+             * Returns { total, rated, tiers, median, bestAvg, bestMedian }. bestAvg/bestMedian
+             * follow the pipeline's rule for competitions.best_8_*_delo, so live and stored
              * events can be ranked against each other: unrated players count at the default
-             * rating, and both are null when the field is smaller than topN.
+             * rating, and both are null when the field is smaller than bestN.
              */
-            function computeFieldStats(players, topN = 8) {
+            function computeFieldStats(players, bestN = 8) {
                 const tiers = { elite: [], subElite: [], excellent: [], great: [] };
                 const ratings = [];
                 for (const pl of players) {
@@ -1313,13 +1314,13 @@
                 const medianOf = xs => xs.length === 0 ? null
                     : xs.length % 2 === 1 ? xs[(xs.length - 1) / 2]
                     : (xs[xs.length / 2 - 1] + xs[xs.length / 2]) / 2;
-                const top = players.length < topN ? []
+                const best = players.length < bestN ? []
                     : players.map(pl => pl.ri?.rating == null ? TR_DEFAULT_RATING : Number(pl.ri.rating))
-                        .sort((a, b) => a - b).slice(-topN);
-                const topAvg = top.length ? top.reduce((a, b) => a + b, 0) / top.length : null;
+                        .sort((a, b) => a - b).slice(-bestN);
+                const bestAvg = best.length ? best.reduce((a, b) => a + b, 0) / best.length : null;
                 return {
                     total: players.length, rated: n, tiers, median: medianOf(sorted),
-                    topAvg, topMedian: medianOf(top),
+                    bestAvg, bestMedian: medianOf(best),
                 };
             }
 
@@ -1342,15 +1343,15 @@
              * A completed event's field from the database alone: { players, stats }, or null
              * if it has to be fetched from Play Hub.
              *
-             * Used when update-ratings has stored the event's top-8 Delo, or has
+             * Used when update-ratings has stored the event's best-8 Delo, or has
              * deliberately left it null because fewer than 8 people played. The stored
              * figures are ratings going INTO the event, so they replace the ones
              * computeFieldStats derives from current ratings.
              */
             function trStoredField(eventId) {
-                if (!dbHasTop8Columns()) return null;
+                if (!dbHasBest8Columns()) return null;
                 const comp = query(`
-                    SELECT c.uuid, c.is_complete, c.top_8_mean_delo, c.top_8_median_delo
+                    SELECT c.uuid, c.is_complete, c.best_8_mean_delo, c.best_8_median_delo
                     FROM competitions c
                     WHERE c.ph_event_id = ? AND ${SET_CHAMP_ONLY}`, [Number(eventId)])[0];
                 if (!comp) return null;
@@ -1359,9 +1360,9 @@
                     SELECT player_a_uuid AS player_uuid FROM matches WHERE competition_uuid = ?
                     UNION
                     SELECT player_b_uuid FROM matches WHERE competition_uuid = ?`;
-                if (comp.top_8_mean_delo == null) {
+                if (comp.best_8_mean_delo == null) {
                     const played = query(`SELECT COUNT(*) AS n FROM (${inMatches})`, [comp.uuid, comp.uuid])[0].n;
-                    const tooSmall = comp.is_complete && played > 0 && played < TR_TOP_N;
+                    const tooSmall = comp.is_complete && played > 0 && played < TR_BEST_N;
                     if (!tooSmall) return null;
                 }
 
@@ -1380,22 +1381,22 @@
                 return {
                     players,
                     stats: {
-                        ...computeFieldStats(players, TR_TOP_N),
-                        topAvg: comp.top_8_mean_delo,
-                        topMedian: comp.top_8_median_delo,
+                        ...computeFieldStats(players, TR_BEST_N),
+                        bestAvg: comp.best_8_mean_delo,
+                        bestMedian: comp.best_8_median_delo,
                     },
                 };
             }
 
             /**
-             * Where an event's top-8 Delo places among the completed events of its own set
+             * Where an event's best-8 Delo places among the completed events of its own set
              * and of the set before it: { lastSet, thisSet }, each { setName, total, avgRank,
              * medianRank } or null. 1st is the hardest. total counts the event itself, and is
              * 0 when the set has no other completed events. Null altogether when the event has
-             * no top-8 figures or isn't in a set championship.
+             * no best-8 figures or isn't in a set championship.
              */
             function trDifficulty({ eventId, meta, stats }) {
-                if (!dbHasTop8Columns() || !meta?.setUuid || stats.topAvg == null) return null;
+                if (!dbHasBest8Columns() || !meta?.setUuid || stats.bestAvg == null) return null;
                 // Sets in release order, which their first event's date gives.
                 const sets = query(`
                     SELECT sct.uuid, sct.display_name
@@ -1411,13 +1412,13 @@
                     if (!set) return null;
                     const r = query(`
                         SELECT COUNT(*) AS others,
-                               COALESCE(SUM(c.top_8_mean_delo > ?), 0) AS avg_above,
-                               COALESCE(SUM(c.top_8_median_delo > ?), 0) AS median_above
+                               COALESCE(SUM(c.best_8_mean_delo > ?), 0) AS avg_above,
+                               COALESCE(SUM(c.best_8_median_delo > ?), 0) AS median_above
                         FROM competitions c
                         WHERE c.set_championship_type_uuid = ?
-                          AND c.top_8_mean_delo IS NOT NULL
+                          AND c.best_8_mean_delo IS NOT NULL
                           AND c.ph_event_id IS NOT ?`,
-                        [stats.topAvg, stats.topMedian, set.uuid, Number(eventId)])[0];
+                        [stats.bestAvg, stats.bestMedian, set.uuid, Number(eventId)])[0];
                     return {
                         setName: set.display_name,
                         total: r.others ? r.others + 1 : 0,
@@ -1504,7 +1505,7 @@
                     // Removed, or the database changed, while this was in flight.
                     if (!trEvents.includes(entry)) return;
                     entry.players = trPlayersFromRegistrations(registrations);
-                    entry.stats = computeFieldStats(entry.players, TR_TOP_N);
+                    entry.stats = computeFieldStats(entry.players, TR_BEST_N);
                     entry.stats.difficulty = trDifficulty(entry);
                     entry.status = 'ok';
                 } catch (err) {
@@ -1607,8 +1608,8 @@
                         ` style="color:${t.color}"`,
                     )),
                     row('Median Delo', s => fmtDelo(s.median)),
-                    row(`Top-${TR_TOP_N} avg Delo`, s => fmtDelo(s.topAvg)),
-                    row(`Top-${TR_TOP_N} median Delo`, s => fmtDelo(s.topMedian)),
+                    row(`Best-${TR_BEST_N} avg Delo`, s => fmtDelo(s.bestAvg)),
+                    row(`Best-${TR_BEST_N} median Delo`, s => fmtDelo(s.bestMedian)),
                     row('Avg rank, last set', s => rankCell(s.difficulty?.lastSet, 'avgRank')),
                     row('Median rank, last set', s => rankCell(s.difficulty?.lastSet, 'medianRank')),
                     row('Avg rank, this set so far', s => rankCell(s.difficulty?.thisSet, 'avgRank')),
@@ -1629,8 +1630,8 @@
                   <thead><tr><th></th>${heads}</tr></thead>
                   <tbody>${rows}</tbody>
                 </table></div>
-                <p class="tr-note">Ranks compare the Top-${TR_TOP_N} avg or median Delo with completed events in that set; 1st is the hardest. They need at least ${TR_TOP_N} players, and an upcoming event's ranks will move as people sign up.</p>
-                ${trEvents.some(e => e.source === 'db') ? `<p class="tr-note">For completed events, the Top-${TR_TOP_N} figures are ratings going into the event. Everything else uses current ratings.</p>` : ''}`;
+                <p class="tr-note">Ranks compare the Best-${TR_BEST_N} avg or median Delo with completed events in that set; 1st is the hardest. They need at least ${TR_BEST_N} players, and an upcoming event's ranks will move as people sign up.</p>
+                ${trEvents.some(e => e.source === 'db') ? `<p class="tr-note">For completed events, the Best-${TR_BEST_N} figures are ratings going into the event. Everything else uses current ratings.</p>` : ''}`;
             }
 
             function trPlayerCardHtml(pl) {
@@ -1720,8 +1721,8 @@
                     lines.push(`Tournament Strength (${s.total} players)`);
                     TR_TIERS.forEach(t => lines.push(`${t.label} (${t.range}): ${s.tiers[t.key].length}`));
                     lines.push(`Median Delo: ${fmtDelo(s.median)}`);
-                    lines.push(`Top-${TR_TOP_N} avg Delo: ${fmtDelo(s.topAvg)}`);
-                    lines.push(`Top-${TR_TOP_N} median Delo: ${fmtDelo(s.topMedian)}`);
+                    lines.push(`Best-${TR_BEST_N} avg Delo: ${fmtDelo(s.bestAvg)}`);
+                    lines.push(`Best-${TR_BEST_N} median Delo: ${fmtDelo(s.bestMedian)}`);
                     for (const [label, d] of [['last set', s.difficulty?.lastSet], ['this set so far', s.difficulty?.thisSet]]) {
                         if (!d?.total) continue;
                         lines.push(`Difficulty, ${label} (${d.setName}): ${ordinal(d.avgRank)} of ${d.total} by avg, ${ordinal(d.medianRank)} by median`);
