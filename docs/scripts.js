@@ -1278,6 +1278,8 @@
             ];
             // Events of 17+ players cut to a Top 8, so this is the field you'd have to beat.
             const TR_TOP_N = 8;
+            // DEFAULT_PLAYER_RATING in the pipeline's db.py.
+            const TR_DEFAULT_RATING = 1000;
 
             /**
              * Tier counts and Delo depth for one field. Pure: no database or DOM access.
@@ -1287,9 +1289,10 @@
              * inclusive boundaries; ri.rank is null outside the top third of the pool,
              * which is below every tier anyway.
              *
-             * Returns { total, rated, tiers, median, topAvg, topMedian, topN }. topN is how
-             * many ratings topAvg/topMedian actually cover — fewer than requested in a thin
-             * field.
+             * Returns { total, rated, tiers, median, topAvg, topMedian }. topAvg/topMedian
+             * follow the pipeline's rule for competitions.top_8_*_delo, so live and stored
+             * events can be ranked against each other: unrated players count at the default
+             * rating, and both are null when the field is smaller than topN.
              */
             function computeFieldStats(players, topN = 8) {
                 const tiers = { elite: [], subElite: [], excellent: [], great: [] };
@@ -1310,11 +1313,13 @@
                 const medianOf = xs => xs.length === 0 ? null
                     : xs.length % 2 === 1 ? xs[(xs.length - 1) / 2]
                     : (xs[xs.length / 2 - 1] + xs[xs.length / 2]) / 2;
-                const top = sorted.slice(-topN);
+                const top = players.length < topN ? []
+                    : players.map(pl => pl.ri?.rating == null ? TR_DEFAULT_RATING : Number(pl.ri.rating))
+                        .sort((a, b) => a - b).slice(-topN);
                 const topAvg = top.length ? top.reduce((a, b) => a + b, 0) / top.length : null;
                 return {
                     total: players.length, rated: n, tiers, median: medianOf(sorted),
-                    topAvg, topMedian: medianOf(top), topN: top.length,
+                    topAvg, topMedian: medianOf(top),
                 };
             }
 
@@ -1324,11 +1329,13 @@
 
             function trEventMetaFromDb(eventId) {
                 const rows = query(`
-                    SELECT c.name, c.start_date, v.name AS venue_name
+                    SELECT c.name, c.start_date, c.set_championship_type_uuid AS set_uuid, v.name AS venue_name
                     FROM competitions c
                     LEFT JOIN venues v ON v.ph_uuid = c.venue_uuid
                     WHERE c.ph_event_id = ?`, [Number(eventId)]);
-                return rows.length ? { name: rows[0].name, venue: rows[0].venue_name, date: rows[0].start_date } : null;
+                return rows.length ? {
+                    name: rows[0].name, venue: rows[0].venue_name, date: rows[0].start_date, setUuid: rows[0].set_uuid,
+                } : null;
             }
 
             /**
@@ -1376,9 +1383,49 @@
                         ...computeFieldStats(players, TR_TOP_N),
                         topAvg: comp.top_8_mean_delo,
                         topMedian: comp.top_8_median_delo,
-                        topN: TR_TOP_N,
                     },
                 };
+            }
+
+            /**
+             * Where an event's top-8 Delo places among the completed events of its own set
+             * and of the set before it: { lastSet, thisSet }, each { setName, total, avgRank,
+             * medianRank } or null. 1st is the hardest. total counts the event itself, and is
+             * 0 when the set has no other completed events. Null altogether when the event has
+             * no top-8 figures or isn't in a set championship.
+             */
+            function trDifficulty({ eventId, meta, stats }) {
+                if (!dbHasTop8Columns() || !meta?.setUuid || stats.topAvg == null) return null;
+                // Sets in release order, which their first event's date gives.
+                const sets = query(`
+                    SELECT sct.uuid, sct.display_name
+                    FROM set_championship_types sct
+                    JOIN competitions c ON c.set_championship_type_uuid = sct.uuid
+                    GROUP BY sct.uuid, sct.display_name
+                    ORDER BY MIN(c.start_date)`);
+                // A set with no imported events isn't listed, so it can only be the newest.
+                const found = sets.findIndex(s => s.uuid === meta.setUuid);
+                const thisIndex = found === -1 ? sets.length : found;
+
+                const rankIn = set => {
+                    if (!set) return null;
+                    const r = query(`
+                        SELECT COUNT(*) AS others,
+                               COALESCE(SUM(c.top_8_mean_delo > ?), 0) AS avg_above,
+                               COALESCE(SUM(c.top_8_median_delo > ?), 0) AS median_above
+                        FROM competitions c
+                        WHERE c.set_championship_type_uuid = ?
+                          AND c.top_8_mean_delo IS NOT NULL
+                          AND c.ph_event_id IS NOT ?`,
+                        [stats.topAvg, stats.topMedian, set.uuid, Number(eventId)])[0];
+                    return {
+                        setName: set.display_name,
+                        total: r.others ? r.others + 1 : 0,
+                        avgRank: r.avg_above + 1,
+                        medianRank: r.median_above + 1,
+                    };
+                };
+                return { lastSet: rankIn(sets[thisIndex - 1]), thisSet: rankIn(sets[thisIndex]) };
             }
 
             /** Best effort, for events added by URL that the pipeline hasn't imported. */
@@ -1391,6 +1438,9 @@
                         name: d.name ?? null,
                         venue: d.store?.name ?? null,
                         date: (d.start_datetime || '').split('T')[0] || null,
+                        setUuid: d.event_configuration_template ? query(
+                            'SELECT uuid FROM set_championship_types WHERE event_configuration_template = ?',
+                            [d.event_configuration_template])[0]?.uuid ?? null : null,
                     };
                 } catch {
                     return null;
@@ -1441,6 +1491,7 @@
                 const stored = trStoredField(entry.eventId);
                 if (stored) {
                     Object.assign(entry, stored, { status: 'ok', source: 'db' });
+                    entry.stats.difficulty = trDifficulty(entry);
                     renderTournamentReport();
                     return;
                 }
@@ -1454,6 +1505,7 @@
                     if (!trEvents.includes(entry)) return;
                     entry.players = trPlayersFromRegistrations(registrations);
                     entry.stats = computeFieldStats(entry.players, TR_TOP_N);
+                    entry.stats.difficulty = trDifficulty(entry);
                     entry.status = 'ok';
                 } catch (err) {
                     if (!trEvents.includes(entry)) return;
@@ -1539,8 +1591,13 @@
                     return `<tr><th scope="row"${labelStyle}>${label}</th>${cells}</tr>`;
                 };
 
-                const topCell = (v, s) => v == null ? '—'
-                    : `${fmtDelo(v)}${s.topN < TR_TOP_N ? ` <span class="muted">(top ${s.topN})</span>` : ''}`;
+                const rankCell = (d, key) => {
+                    if (!d) return '—';
+                    if (!d.total) return '<span class="muted">none completed yet</span>';
+                    const r = d[key];
+                    return `<span title="Among ${d.total - 1} other completed ${esc(d.setName)} events">${ordinal(r)} of ${d.total}</span>
+                        <div class="tr-range">${esc(d.setName)}</div>`;
+                };
 
                 const rows = [
                     row('Players', s => s.total),
@@ -1550,8 +1607,12 @@
                         ` style="color:${t.color}"`,
                     )),
                     row('Median Delo', s => fmtDelo(s.median)),
-                    row(`Top-${TR_TOP_N} avg Delo`, s => topCell(s.topAvg, s)),
-                    row(`Top-${TR_TOP_N} median Delo`, s => topCell(s.topMedian, s)),
+                    row(`Top-${TR_TOP_N} avg Delo`, s => fmtDelo(s.topAvg)),
+                    row(`Top-${TR_TOP_N} median Delo`, s => fmtDelo(s.topMedian)),
+                    row('Avg rank, last set', s => rankCell(s.difficulty?.lastSet, 'avgRank')),
+                    row('Median rank, last set', s => rankCell(s.difficulty?.lastSet, 'medianRank')),
+                    row('Avg rank, this set so far', s => rankCell(s.difficulty?.thisSet, 'avgRank')),
+                    row('Median rank, this set so far', s => rankCell(s.difficulty?.thisSet, 'medianRank')),
                     row('Rated', s => `${s.rated}/${s.total}`),
                 ].join('');
 
@@ -1568,6 +1629,7 @@
                   <thead><tr><th></th>${heads}</tr></thead>
                   <tbody>${rows}</tbody>
                 </table></div>
+                <p class="tr-note">Ranks compare the Top-${TR_TOP_N} avg or median Delo with completed events in that set; 1st is the hardest. They need at least ${TR_TOP_N} players, and an upcoming event's ranks will move as people sign up.</p>
                 ${trEvents.some(e => e.source === 'db') ? `<p class="tr-note">For completed events, the Top-${TR_TOP_N} figures are ratings going into the event. Everything else uses current ratings.</p>` : ''}`;
             }
 
@@ -1658,8 +1720,12 @@
                     lines.push(`Tournament Strength (${s.total} players)`);
                     TR_TIERS.forEach(t => lines.push(`${t.label} (${t.range}): ${s.tiers[t.key].length}`));
                     lines.push(`Median Delo: ${fmtDelo(s.median)}`);
-                    lines.push(`Top-${s.topN || TR_TOP_N} avg Delo: ${fmtDelo(s.topAvg)}`);
-                    lines.push(`Top-${s.topN || TR_TOP_N} median Delo: ${fmtDelo(s.topMedian)}`);
+                    lines.push(`Top-${TR_TOP_N} avg Delo: ${fmtDelo(s.topAvg)}`);
+                    lines.push(`Top-${TR_TOP_N} median Delo: ${fmtDelo(s.topMedian)}`);
+                    for (const [label, d] of [['last set', s.difficulty?.lastSet], ['this set so far', s.difficulty?.thisSet]]) {
+                        if (!d?.total) continue;
+                        lines.push(`Difficulty, ${label} (${d.setName}): ${ordinal(d.avgRank)} of ${d.total} by avg, ${ordinal(d.medianRank)} by median`);
+                    }
                     lines.push(`Rated: ${s.rated}/${s.total}`);
                     return lines.join('\n');
                 }).join('\n\n');
