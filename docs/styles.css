@@ -835,8 +835,61 @@
             max-width: 720px;
         }
 
-        .tr-predictions + .tr-note {
+        #tr-predictions .tr-predictions {
             margin-bottom: 1.5rem;
+        }
+
+        .tr-predictions .table-wrap {
+            margin-top: 0.6rem;
+        }
+
+        .tr-whatif-summary .tr-small-btn {
+            margin-left: 0.35rem;
+        }
+
+        .tr-change {
+            margin-right: 0.25rem;
+            font-size: 0.75rem;
+            color: #64748b;
+        }
+
+        .tr-added-tag {
+            padding: 0.05rem 0.4rem;
+            border-radius: 999px;
+            background: #dbeafe;
+            color: #1e40af;
+            font-size: 0.7rem;
+        }
+
+        .tr-removed-row td {
+            color: #94a3b8;
+        }
+
+        .tr-removed-row td:first-child span {
+            color: #94a3b8;
+            text-decoration: line-through;
+        }
+
+        .tr-field-action {
+            width: 2.5rem;
+            text-align: right;
+        }
+
+        .tr-field-btn {
+            padding: 0.2rem 0.45rem;
+            border: none;
+            border-radius: 4px;
+            background: none;
+            color: #64748b;
+            font-size: 0.85rem;
+            line-height: 1;
+            cursor: pointer;
+        }
+
+        .tr-field-btn:hover,
+        .tr-field-btn:focus-visible {
+            background: #f1f5f9;
+            color: #1e293b;
         }
 
         .tr-chance {
@@ -852,6 +905,38 @@
         }
 
         @media (max-width: 640px) {
+            /* Fits the remove buttons on screen without scrolling sideways. */
+            .tr-predictions th,
+            .tr-predictions td {
+                padding: 0.45rem 0.3rem;
+                font-size: 0.8rem;
+                letter-spacing: 0;
+                overflow-wrap: anywhere;
+            }
+
+            .tr-predictions th {
+                white-space: normal;
+                overflow-wrap: normal;
+                font-size: 0.7rem;
+            }
+
+            .tr-predictions .tr-chance {
+                white-space: nowrap;
+            }
+
+            .tr-predictions th.tr-chance {
+                white-space: normal;
+            }
+
+            .tr-predictions .tr-field-action {
+                width: 1.75rem;
+            }
+
+            .tr-change {
+                margin-right: 0;
+                font-size: 0.7rem;
+            }
+
             header {
                 padding: 0 0.75rem;
             }

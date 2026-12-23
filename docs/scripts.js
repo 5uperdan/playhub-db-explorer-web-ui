@@ -1304,12 +1304,13 @@
 
             // ── Comparison state ──
             // The tournaments being compared, in the order added. Each entry is
-            //   { eventId, status: 'loading' | 'ok' | 'error', error, meta, players, stats, source }
+            //   { eventId, status: 'loading' | 'ok' | 'error', error, meta, players, stats, source, whatIf }
             // meta is { name, venue, date }. source is 'db' for completed events, which are
             // built entirely from the database (trStoredField) without touching Play Hub, or
             // 'live' for the rest, whose players come from the live registrations API so they
             // are current even when the uploaded file is old. Ratings always come from the
-            // database.
+            // database. whatIf holds the players added to and removed from the predictions by
+            // hand (trWhatIfField).
             let trEvents = [];
             let trSelectedId = null;
             // The card list is rebuilt only when this changes, so a slow load finishing
@@ -1559,6 +1560,7 @@
                 const entry = {
                     eventId, status: 'loading', error: null,
                     meta: trEventMetaFromDb(eventId), players: [], stats: null, source: null,
+                    whatIf: { removed: new Set(), added: [], nextKey: 0 },
                 };
                 trEvents.push(entry);
                 trSelectedId = eventId;
@@ -1725,36 +1727,155 @@
                     </div>`;
             }
 
-            /**
-             * Predicted results for an event that hasn't been played. Left out once its date has
-             * passed: the strengths are current ones, so they would include that event's results.
-             */
-            function trPredictionsHtml(entry) {
+            /** Predictions are for events that haven't been played: today's or later, fetched live. */
+            function trCanPredict(entry) {
+                // Once its date has passed, current strengths would include the event's own results.
                 const today = new Date().toISOString().slice(0, 10);
-                if (entry?.status !== 'ok' || entry.source !== 'live' || !entry.players.length) return '';
-                if (!entry.meta?.date || entry.meta.date < today) return '';
+                return entry?.status === 'ok' && entry.source === 'live' && !!entry.meta?.date && entry.meta.date >= today;
+            }
+
+            /**
+             * The field to predict: [{ key, pl, state }], state being 'signed-up', 'added' or
+             * 'removed'. entry.players is never changed, so the comparison table, the cards and
+             * the "before" chances always describe the real sign-ups.
+             */
+            function trWhatIfField(entry) {
+                return [
+                    ...entry.players.map((pl, i) => ({
+                        key: `s${i}`, pl, state: entry.whatIf.removed.has(`s${i}`) ? 'removed' : 'signed-up',
+                    })),
+                    ...entry.whatIf.added.map(({ key, pl }) => ({ key, pl, state: 'added' })),
+                ];
+            }
+
+            function trPredictionsHtml(entry) {
+                if (!trCanPredict(entry)) return '';
                 const lbl = trColumnLabel(entry);
-                const title = `<h3 class="tr-cards-title">Predicted results at ${esc(lbl.title)}${lbl.date ? ` · ${esc(lbl.date)}` : ''}</h3>`;
-                const chances = trPredictions(entry.players.map(p => p.ri?.strength ?? null));
-                if (!chances) {
-                    return `${title}<p class="tr-note">Predictions need at least ${TR_PREDICT_MIN} players. ${entry.players.length} signed up so far.</p>`;
-                }
-                const pct = p => (p < 0.01 ? '&lt;1%' : `${Math.round(100 * p)}%`);
-                const rows = entry.players
-                    .map((pl, i) => ({ pl, c: chances[i] }))
-                    .sort((a, b) => b.c.win - a.c.win || a.pl.name.localeCompare(b.pl.name))
-                    .map(({ pl, c }) => `<tr>
-                        <td><span class="${pl.ri ? getTierClass(pl.ri.rank, pl.ri.total) : ''}">${esc(pl.name)}</span>${pl.ri ? '' : ' <span class="muted">(no match history)</span>'}</td>
-                        <td class="tr-chance">${pct(c.cut)}</td>
-                        <td class="tr-chance">${pct(c.final)}</td>
-                        <td class="tr-chance">${pct(c.win)}</td>
+                const strengthOf = pl => pl.ri?.strength ?? null;
+                const all = trWhatIfField(entry);
+                const field = all.filter(f => f.state !== 'removed');
+                const removed = all.filter(f => f.state === 'removed');
+                const nAdded = entry.whatIf.added.length;
+                const edited = nAdded > 0 || removed.length > 0;
+
+                const chances = trPredictions(field.map(f => strengthOf(f.pl)));
+                const before = edited ? trPredictions(entry.players.map(strengthOf)) : null;
+                const beforeByKey = new Map(before?.map((c, i) => [`s${i}`, c]));
+
+                const shown = p => (p < 0.01 ? 0 : Math.round(100 * p));
+                const cell = (now, was) => {
+                    if (now == null) return '<td class="tr-chance muted">—</td>';
+                    const diff = was == null ? 0 : shown(now) - shown(was);
+                    const change = diff
+                        ? ` <span class="tr-change" title="Was ${shown(was) || '&lt;1'}% with the real sign-ups">${diff > 0 ? '+' : '−'}${Math.abs(diff)}</span> `
+                        : '';
+                    return `<td class="tr-chance">${change}${shown(now) || '&lt;1'}%</td>`;
+                };
+                const nameHtml = pl => `<span class="${pl.ri ? getTierClass(pl.ri.rank, pl.ri.total) : ''}">${esc(pl.name)}</span>${pl.ri ? '' : ' <span class="muted">(no match history)</span>'}`;
+                const button = (f, label, text) => `<td class="tr-field-action"><button type="button" class="tr-field-btn" data-key="${f.key}" aria-label="${label} ${esc(f.pl.name)}" title="${label}">${text}</button></td>`;
+
+                const rows = field
+                    .map((f, i) => ({ f, c: chances?.[i], was: beforeByKey.get(f.key) }))
+                    .sort((a, b) => (b.c?.win ?? 0) - (a.c?.win ?? 0) || a.f.pl.name.localeCompare(b.f.pl.name))
+                    .map(({ f, c, was }) => `<tr>
+                        <td>${nameHtml(f.pl)}${f.state === 'added' ? ' <span class="tr-added-tag">added</span>' : ''}</td>
+                        ${cell(c?.cut, was?.cut)}${cell(c?.final, was?.final)}${cell(c?.win, was?.win)}
+                        ${button(f, 'Remove', '✕')}
                     </tr>`).join('');
-                return `${title}
-                <div class="table-wrap tr-predictions"><table>
-                  <thead><tr><th>Player</th><th class="tr-chance">Make Top ${trCutSize(chances.length)}</th><th class="tr-chance">Reach final</th><th class="tr-chance">Win</th></tr></thead>
-                  <tbody>${rows}</tbody>
-                </table></div>
-                <p class="tr-note">Chances against everyone signed up so far, from each player's win record (recent matches count more) and how many matches they've played. They will change as people sign up or drop out.</p>`;
+                const removedRows = removed.map(f => `<tr class="tr-removed-row">
+                        <td>${nameHtml(f.pl)}</td>
+                        <td class="tr-chance" colspan="3">removed</td>
+                        ${button(f, 'Put back', '↩')}
+                    </tr>`).join('');
+
+                const cut = trCutSize(field.length), cutBefore = trCutSize(entry.players.length);
+                const summary = edited ? `<p class="tr-note tr-whatif-summary">
+                    <strong>What if:</strong> ${field.length} players${nAdded ? `, ${nAdded} added` : ''}${removed.length ? `, ${removed.length} removed` : ''}.
+                    ${chances && before ? 'Small figures show the change from the real sign-ups.' : ''}
+                    ${chances && before && cut !== cutBefore ? `The cut is now Top ${cut} instead of Top ${cutBefore}.` : ''}
+                    <button type="button" class="tr-small-btn" id="tr-whatif-reset">Reset to real sign-ups</button></p>` : '';
+
+                const note = chances
+                    ? `Chances against everyone ${edited ? 'in this list' : 'signed up so far'}, from each player's win record (recent matches count more) and how many matches they've played. Adding or removing players here only changes this table.`
+                    : `Predictions need at least ${TR_PREDICT_MIN} players. ${edited ? `This list has ${field.length}` : `${field.length} signed up so far`}. You can add players to see how it might look.`;
+
+                return `<h3 class="tr-cards-title">Predicted results at ${esc(lbl.title)}${lbl.date ? ` · ${esc(lbl.date)}` : ''}</h3>
+                <div class="tr-predictions">
+                  <div class="tr-search-wrap">
+                    <input id="tr-whatif-search" type="search" autocomplete="off" aria-label="Add a player to the predictions"
+                        placeholder="What if…? Add a player by name">
+                    <div id="tr-whatif-results" class="tr-search-results" style="display:none"></div>
+                  </div>
+                  ${summary}
+                  ${all.length ? `<div class="table-wrap"><table>
+                    <thead><tr><th>Player</th><th class="tr-chance">${cut ? `Make Top ${cut}` : 'Make the cut'}</th><th class="tr-chance">Reach final</th><th class="tr-chance">Win</th><th></th></tr></thead>
+                    <tbody>${rows}${removedRows}</tbody>
+                  </table></div>` : ''}
+                  <p class="tr-note">${note}</p>
+                </div>`;
+            }
+
+            function renderPredictions() {
+                const entry = trEvents.find(e => e.eventId === trSelectedId) ?? null;
+                document.getElementById('tr-predictions').innerHTML = trPredictionsHtml(entry);
+            }
+
+            /** Suggestions for the "add a player" box, plus an option for someone not in the database. */
+            function renderWhatIfResults() {
+                const entry = trEvents.find(e => e.eventId === trSelectedId);
+                const box = document.getElementById('tr-whatif-results');
+                const typed = document.getElementById('tr-whatif-search').value.trim();
+                if (!entry || typed.length < 2) {
+                    box.style.display = 'none';
+                    box.innerHTML = '';
+                    return;
+                }
+                const q = typed.toLowerCase();
+                const found = query(`
+                    SELECT p.uuid, p.name, r.delo, r.match_count
+                    FROM players p LEFT JOIN player_ratings r ON r.player_uuid = p.uuid
+                    WHERE INSTR(LOWER(p.name), ?) > 0
+                    ORDER BY LOWER(p.name) <> ?, INSTR(LOWER(p.name), ?) <> 1, r.match_count IS NULL, r.match_count DESC
+                    LIMIT 8`, [q, q, q]);
+                const playing = new Set(trWhatIfField(entry).filter(f => f.state !== 'removed').map(f => f.pl.uuid));
+                box.innerHTML = found.map(p => {
+                    const isIn = playing.has(p.uuid);
+                    return `<button type="button" class="tr-search-item${isIn ? ' tr-added' : ''}" data-uuid="${esc(p.uuid)}"${isIn ? ' disabled' : ''}>
+                        <span class="tr-si-venue">${esc(p.name)}</span>
+                        <span class="tr-si-name">${p.delo == null ? 'no match history' : `Delo ${fmtDelo(p.delo)} · ${p.match_count} matches`}</span>
+                        ${isIn ? '<span class="tr-si-count">already in</span>' : ''}
+                    </button>`;
+                }).join('') + `<button type="button" class="tr-search-item" data-new-name="${esc(typed)}">
+                        <span class="tr-si-name">Add “${esc(typed)}” as a first-time player</span>
+                    </button>`;
+                box.style.display = '';
+            }
+
+            function trWhatIfAdd({ uuid = null, name = null }) {
+                const entry = trEvents.find(e => e.eventId === trSelectedId);
+                if (!entry) return;
+                const existing = uuid && trWhatIfField(entry).find(f => f.pl.uuid === uuid);
+                if (existing) {
+                    entry.whatIf.removed.delete(existing.key);
+                } else {
+                    const known = uuid ? query('SELECT name FROM players WHERE uuid = ?', [uuid])[0].name : name;
+                    entry.whatIf.added.push({
+                        key: `a${entry.whatIf.nextKey++}`,
+                        pl: { displayName: known, name: known, uuid, ri: uuid ? fetchRatingInfo(uuid) : null },
+                    });
+                }
+                renderPredictions();
+                document.getElementById('tr-whatif-search').focus(); // ready to add another
+            }
+
+            /** Removes a player, or puts back one already removed. An added player just goes. */
+            function trWhatIfToggle(key) {
+                const entry = trEvents.find(e => e.eventId === trSelectedId);
+                if (!entry) return;
+                const { removed } = entry.whatIf;
+                if (key.startsWith('a')) entry.whatIf.added = entry.whatIf.added.filter(a => a.key !== key);
+                else if (!removed.delete(key)) removed.add(key);
+                renderPredictions();
             }
 
             function renderSelectedCards() {
@@ -1767,7 +1888,7 @@
                 if (key === trRenderedCardsKey) return;
                 trRenderedCardsKey = key;
                 document.getElementById('tr-copy-status').textContent = '';
-                document.getElementById('tr-predictions').innerHTML = trPredictionsHtml(entry);
+                renderPredictions();
 
                 if (!entry) {
                     headEl.innerHTML = '';
@@ -1947,6 +2068,35 @@
                 if (col && col.dataset.eventId !== trSelectedId) {
                     trSelectedId = col.dataset.eventId;
                     renderTournamentReport();
+                }
+            });
+
+            // Delegated for the same reason.
+            const trPredictionsEl = document.getElementById('tr-predictions');
+            trPredictionsEl.addEventListener('click', e => {
+                const item = e.target.closest('.tr-search-item');
+                const fieldBtn = e.target.closest('.tr-field-btn');
+                if (item) {
+                    trWhatIfAdd({ uuid: item.dataset.uuid, name: item.dataset.newName });
+                } else if (fieldBtn) {
+                    trWhatIfToggle(fieldBtn.dataset.key);
+                } else if (e.target.closest('#tr-whatif-reset')) {
+                    const entry = trEvents.find(x => x.eventId === trSelectedId);
+                    entry.whatIf.removed.clear();
+                    entry.whatIf.added = [];
+                    renderPredictions();
+                }
+            });
+            trPredictionsEl.addEventListener('input', e => {
+                if (e.target.id === 'tr-whatif-search') renderWhatIfResults();
+            });
+            trPredictionsEl.addEventListener('keydown', e => {
+                if (e.target.id !== 'tr-whatif-search') return;
+                if (e.key === 'Enter') {
+                    trPredictionsEl.querySelector('.tr-search-item:not(:disabled)')?.click();
+                } else if (e.key === 'Escape') {
+                    e.target.value = '';
+                    renderWhatIfResults();
                 }
             });
 
