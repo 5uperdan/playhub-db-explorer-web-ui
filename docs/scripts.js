@@ -41,7 +41,7 @@
             // The PRAGMA user_version this page needs: SCHEMA_VERSION in the pipeline's db.py.
             // Raise both together, only when a change stops this page working with older
             // files. Files from before versioning report 0.
-            const DB_SCHEMA_VERSION = 2;
+            const DB_SCHEMA_VERSION = 3;
 
             const DB_TOO_OLD_HTML = `
                 This database is too old for this version of the site. Please download the latest one:
@@ -282,13 +282,16 @@
             function fetchRatingInfo(playerUuid) {
                 if (!playerUuid || playerUuid === 'null') return null;
                 const pr = query(`
-                    SELECT pr.delo, pr.match_count,
+                    SELECT pr.delo, pr.match_count, pr.cut_strength, pr.final_strength, pr.win_strength,
                       (SELECT COUNT(*) FROM player_ratings WHERE delo > pr.delo) + 1 AS rank,
                       (SELECT COUNT(*) FROM player_ratings) AS total
                     FROM player_ratings pr WHERE pr.player_uuid = ?`, [playerUuid]);
                 if (!pr.length) return null;
                 const rank = pr[0].rank, total = pr[0].total;
-                return { delo: pr[0].delo, matches: pr[0].match_count, rank: rank / total <= 1/3 ? rank : null, total };
+                return {
+                    delo: pr[0].delo, matches: pr[0].match_count, rank: rank / total <= 1/3 ? rank : null, total,
+                    strength: { cut: pr[0].cut_strength, final: pr[0].final_strength, win: pr[0].win_strength },
+                };
             }
 
             function getTierClass(rank, total) {
@@ -1369,6 +1372,41 @@
                 return { total: n, rated, tiers, bestAvg, median };
             }
 
+            // Standard cuts: Top 4 for 9-16 players, Top 8 for 17+. Smaller events have none.
+            const TR_PREDICT_MIN = 9;
+            const trCutSize = n => (n < TR_PREDICT_MIN ? 0 : n <= 16 ? 4 : 8);
+
+            /**
+             * Chances for each player of making the cut, reaching the final and winning, in
+             * the order given: [{ cut, final, win }], or null below TR_PREDICT_MIN players.
+             * Pure: no database or DOM access.
+             *
+             * strengths: [{ cut, final, win }] from player_ratings, null for a player without
+             * a rating, who counts as a first-timer (0). They are log-odds that only mean
+             * something against the rest of the field, so each stage is shifted until its
+             * chances add up to the places available. Must match chances() in the pipeline's
+             * analysis/event_prediction.py, which the strengths were fitted with.
+             */
+            function trPredictions(strengths) {
+                const n = strengths.length;
+                if (n < TR_PREDICT_MIN) return null;
+                const sigmoid = z => 1 / (1 + Math.exp(-z));
+                const stage = (key, places) => {
+                    const raw = strengths.map(s => s?.[key] ?? 0);
+                    const mean = raw.reduce((a, b) => a + b, 0) / n;
+                    const z = raw.map(x => (x - mean) * n / (n - 1));
+                    let low = -30, high = 30;
+                    for (let i = 0; i < 60; i++) {
+                        const mid = (low + high) / 2;
+                        if (z.reduce((sum, x) => sum + sigmoid(x + mid), 0) < places) low = mid;
+                        else high = mid;
+                    }
+                    return z.map(x => sigmoid(x + low));
+                };
+                const cut = stage('cut', trCutSize(n)), final = stage('final', 2), win = stage('win', 1);
+                return strengths.map((_, i) => ({ cut: cut[i], final: final[i], win: win[i] }));
+            }
+
             function trEventMetaFromDb(eventId) {
                 const rows = query(`
                     SELECT c.name, c.start_date, c.set_championship_type_uuid AS set_uuid, v.name AS venue_name
@@ -1687,6 +1725,38 @@
                     </div>`;
             }
 
+            /**
+             * Predicted results for an event that hasn't been played. Left out once its date has
+             * passed: the strengths are current ones, so they would include that event's results.
+             */
+            function trPredictionsHtml(entry) {
+                const today = new Date().toISOString().slice(0, 10);
+                if (entry?.status !== 'ok' || entry.source !== 'live' || !entry.players.length) return '';
+                if (!entry.meta?.date || entry.meta.date < today) return '';
+                const lbl = trColumnLabel(entry);
+                const title = `<h3 class="tr-cards-title">Predicted results at ${esc(lbl.title)}${lbl.date ? ` · ${esc(lbl.date)}` : ''}</h3>`;
+                const chances = trPredictions(entry.players.map(p => p.ri?.strength ?? null));
+                if (!chances) {
+                    return `${title}<p class="tr-note">Predictions need at least ${TR_PREDICT_MIN} players. ${entry.players.length} signed up so far.</p>`;
+                }
+                const pct = p => (p < 0.01 ? '&lt;1%' : `${Math.round(100 * p)}%`);
+                const rows = entry.players
+                    .map((pl, i) => ({ pl, c: chances[i] }))
+                    .sort((a, b) => b.c.win - a.c.win || a.pl.name.localeCompare(b.pl.name))
+                    .map(({ pl, c }) => `<tr>
+                        <td><span class="${pl.ri ? getTierClass(pl.ri.rank, pl.ri.total) : ''}">${esc(pl.name)}</span>${pl.ri ? '' : ' <span class="muted">(no match history)</span>'}</td>
+                        <td class="tr-chance">${pct(c.cut)}</td>
+                        <td class="tr-chance">${pct(c.final)}</td>
+                        <td class="tr-chance">${pct(c.win)}</td>
+                    </tr>`).join('');
+                return `${title}
+                <div class="table-wrap tr-predictions"><table>
+                  <thead><tr><th>Player</th><th class="tr-chance">Make Top ${trCutSize(chances.length)}</th><th class="tr-chance">Reach final</th><th class="tr-chance">Win</th></tr></thead>
+                  <tbody>${rows}</tbody>
+                </table></div>
+                <p class="tr-note">Chances against everyone signed up so far, from each player's win record (recent matches count more) and how many matches they've played. They will change as people sign up or drop out.</p>`;
+            }
+
             function renderSelectedCards() {
                 const headEl = document.getElementById('tr-cards-head');
                 const resultsEl = document.getElementById('tr-results');
@@ -1697,6 +1767,7 @@
                 if (key === trRenderedCardsKey) return;
                 trRenderedCardsKey = key;
                 document.getElementById('tr-copy-status').textContent = '';
+                document.getElementById('tr-predictions').innerHTML = trPredictionsHtml(entry);
 
                 if (!entry) {
                     headEl.innerHTML = '';
