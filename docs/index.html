@@ -113,9 +113,12 @@
                 </div>
                 <div id="lb-settype-row" class="lb-controls-row" style="display:none"></div>
                 <p id="lb-settype-note" class="controls-note" style="display:none;color:#92400e">Set filter applies to
-                    Events, Wins, Finals, Top Cuts and KO columns only — Delo rating is always global.</p>
+                    Events, Wins, Finals, Top Cuts and KO columns only — Delo rating and Weighted win % are always global.</p>
                 <p class="controls-note">* Swiss count includes decisive matches only — draws are not counted. Click
                     column headers to sort.</p>
+                <p class="controls-note">Weighted win % is the share of matches won, ignoring draws. Matches from the
+                    last 8 weeks count in full, and each 8 weeks before that counts 10% less than the last. It needs
+                    20 matches in the last 12 months. Worked out when the database was last updated.</p>
             </div>
             <div class="table-wrap">
                 <table>
@@ -123,7 +126,9 @@
                         <tr>
                             <th data-col="rank" style="text-align:right;cursor:pointer">Rank</th>
                             <th data-col="name" style="cursor:pointer">Player</th>
-                            <th data-col="rating" style="text-align:right;cursor:pointer">Delo Rating</th>
+                            <th data-col="delo" style="text-align:right;cursor:pointer">Delo Rating</th>
+                            <th data-col="weighted_win_pc" style="text-align:right;cursor:pointer"
+                                title="Share of decisive matches won, with recent matches counting more. Needs 20 matches in the last 12 months.">Weighted win %</th>
                             <th data-col="swiss" style="text-align:right;cursor:pointer"
                                 title="Decisive Swiss matches only (draws excluded)">Swiss*</th>
                             <th data-col="ko" style="text-align:right;cursor:pointer">KO</th>

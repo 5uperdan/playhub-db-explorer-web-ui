@@ -41,7 +41,7 @@
             // The PRAGMA user_version this page needs: SCHEMA_VERSION in the pipeline's db.py.
             // Raise both together, only when a change stops this page working with older
             // files. Files from before versioning report 0.
-            const DB_SCHEMA_VERSION = 1;
+            const DB_SCHEMA_VERSION = 2;
 
             const DB_TOO_OLD_HTML = `
                 This database is too old for this version of the site. Please download the latest one:
@@ -282,13 +282,13 @@
             function fetchRatingInfo(playerUuid) {
                 if (!playerUuid || playerUuid === 'null') return null;
                 const pr = query(`
-                    SELECT pr.rating, pr.match_count,
-                      (SELECT COUNT(*) FROM player_ratings WHERE rating > pr.rating) + 1 AS rank,
+                    SELECT pr.delo, pr.match_count,
+                      (SELECT COUNT(*) FROM player_ratings WHERE delo > pr.delo) + 1 AS rank,
                       (SELECT COUNT(*) FROM player_ratings) AS total
                     FROM player_ratings pr WHERE pr.player_uuid = ?`, [playerUuid]);
                 if (!pr.length) return null;
                 const rank = pr[0].rank, total = pr[0].total;
-                return { rating: pr[0].rating, matches: pr[0].match_count, rank: rank / total <= 1/3 ? rank : null, total };
+                return { delo: pr[0].delo, matches: pr[0].match_count, rank: rank / total <= 1/3 ? rank : null, total };
             }
 
             function getTierClass(rank, total) {
@@ -304,7 +304,7 @@
             function buildPlayerHeader(name, ratingInfo) {
                 const tierClass = ratingInfo ? getTierClass(ratingInfo.rank, ratingInfo.total) : '';
                 const ratingStr = ratingInfo
-                    ? `<span style="font-weight:400;color:#64748b;font-size:0.85rem"> · Delo: ${Number(ratingInfo.rating).toFixed(2)}${ratingInfo.rank != null ? ` · ${ordinal(ratingInfo.rank)} of ${ratingInfo.total}` : ''} · ${ratingInfo.matches} matches</span>`
+                    ? `<span style="font-weight:400;color:#64748b;font-size:0.85rem"> · Delo: ${Number(ratingInfo.delo).toFixed(2)}${ratingInfo.rank != null ? ` · ${ordinal(ratingInfo.rank)} of ${ratingInfo.total}` : ''} · ${ratingInfo.matches} matches</span>`
                     : '';
                 return `<span class="player-name${tierClass ? ' ' + tierClass : ''}">${esc(name)}${ratingStr}</span>`;
             }
@@ -411,7 +411,7 @@
             //  Leaderboard tab
             // ═══════════════════════════════════════════════════════════
             let lbFilter = '';
-            let lbSort = { col: 'rating', dir: 'desc' };
+            let lbSort = { col: 'delo', dir: 'desc' };
             let lbMinEvents = 0, lbMinWins = 0, lbMinFinals = 0, lbMinTopcuts = 0;
             let lbSetTypeFilter = null; // null = all sets; Set<uuid> = only these sets
             let lbSetTypesCache = [];   // [{uuid, display_name}] loaded from DB
@@ -457,17 +457,17 @@
             });
 
             const LB_COL_LABELS = {
-                rank: 'Rank', name: 'Player', rating: 'Delo Rating', swiss: 'Swiss*',
+                rank: 'Rank', name: 'Player', delo: 'Delo Rating', weighted_win_pc: 'Weighted win %', swiss: 'Swiss*',
                 ko: 'KO', events: 'Events', wins: 'Wins', finals: 'Finals', topcuts: 'Top Cuts'
             };
             const LB_COL_KEY = {
-                rank: 'rank', name: 'name', rating: 'rating', swiss: 'swiss_count',
+                rank: 'rank', name: 'name', delo: 'delo', weighted_win_pc: 'weighted_win_pc', swiss: 'swiss_count',
                 ko: 'ko_count', events: 'event_count', wins: 'win_count', finals: 'final_count', topcuts: 'topcut_count'
             };
 
             function buildLeaderboardSQL(stClause) {
                 return `
-    SELECT pr.rating, p.name, p.uuid,
+    SELECT pr.delo, pr.weighted_win_pc, p.name, p.uuid,
       COALESCE(sw.swiss_count, 0) AS swiss_count,
       COALESCE(ko.ko_count, 0) AS ko_count,
       COALESCE(ev.event_count, 0) AS event_count,
@@ -550,7 +550,7 @@
         WHERE r.name LIKE 'Top %' ${stClause}
       ) GROUP BY player_uuid
     ) tc ON tc.player_uuid = pr.player_uuid
-    ORDER BY pr.rating DESC`;
+    ORDER BY pr.delo DESC`;
             }
 
             function renderLeaderboard() {
@@ -563,7 +563,7 @@
                 ).length > 0;
 
                 if (!tableExists) {
-                    tbody.innerHTML = `<tr><td colspan="9" class="empty">No ratings data found. Run <code>uv run main.py update-ratings</code> and re-upload your database.</td></tr>`;
+                    tbody.innerHTML = `<tr><td colspan="10" class="empty">No ratings data found. Run <code>uv run main.py update-ratings</code> and re-upload your database.</td></tr>`;
                     countEl.textContent = '';
                     return;
                 }
@@ -607,7 +607,7 @@
                 const allRows = query(buildLeaderboardSQL(stClause));
 
                 if (!allRows.length) {
-                    tbody.innerHTML = `<tr><td colspan="9" class="empty">No ratings found. Run <code>uv run main.py update-ratings</code> and re-upload your database.</td></tr>`;
+                    tbody.innerHTML = `<tr><td colspan="10" class="empty">No ratings found. Run <code>uv run main.py update-ratings</code> and re-upload your database.</td></tr>`;
                     countEl.textContent = '';
                     return;
                 }
@@ -642,7 +642,7 @@
                         const cmp = lbSort.dir === 'asc' ? va - vb : vb - va;
                         if (cmp !== 0) return cmp;
                         // Tiebreak: Delo desc
-                        const deloCmp = b.rating - a.rating;
+                        const deloCmp = b.delo - a.delo;
                         if (deloCmp !== 0) return deloCmp;
                     }
                     // Final tiebreak: alphabetical
@@ -656,7 +656,7 @@
                 const display = (pattern ? ranked.filter(r => r.name.toLowerCase().includes(pattern)) : ranked).slice(0, 100);
 
                 if (!display.length) {
-                    tbody.innerHTML = `<tr><td colspan="9" class="empty">No players match your filter</td></tr>`;
+                    tbody.innerHTML = `<tr><td colspan="10" class="empty">No players match your filter</td></tr>`;
                     countEl.textContent = '';
                     return;
                 }
@@ -668,7 +668,7 @@
                     : `Top 100 of ${allRows.length} players`;
 
                 // Zero-sum diagnostic: average rating should be ~1000
-                const avgRating = allRows.reduce((s, r) => s + r.rating, 0) / allRows.length;
+                const avgRating = allRows.reduce((s, r) => s + r.delo, 0) / allRows.length;
                 const drift = avgRating - 1000;
                 const driftColour = Math.abs(drift) < 5 ? '#166534' : Math.abs(drift) < 20 ? '#92400e' : '#991b1b';
                 const driftEl = document.getElementById('lb-drift');
@@ -688,7 +688,8 @@
     <tr>
       <td style="text-align:right;color:#94a3b8">${r.rank ?? ''}</td>
       <td><a href="#" data-player-name="${esc(r.name)}" class="player-link ${getTierClass(r.deloRank, allRows.length)}">${esc(r.name)}</a></td>
-      <td style="text-align:right;font-variant-numeric:tabular-nums">${Number(r.rating).toFixed(2)}</td>
+      <td style="text-align:right;font-variant-numeric:tabular-nums">${Number(r.delo).toFixed(2)}</td>
+      <td style="text-align:right;font-variant-numeric:tabular-nums">${r.weighted_win_pc == null ? '<span class="muted">—</span>' : `${r.weighted_win_pc.toFixed(1)}%`}</td>
       <td style="text-align:right;color:#94a3b8">${r.swiss_count}</td>
       <td style="text-align:right;color:#94a3b8">${r.ko_count}</td>
       <td style="text-align:right">${r.event_count}</td>
@@ -1143,7 +1144,7 @@
 
                 const allSeries = cmpPlayers.map((p, i) => {
                     const pts = query(
-                        `SELECT date, rating FROM player_rating_history WHERE player_uuid = ? ORDER BY date ASC`,
+                        `SELECT date, delo FROM player_rating_history WHERE player_uuid = ? ORDER BY date ASC`,
                         [p.uuid]
                     );
                     return { name: p.name, color: CMP_COLORS[i], points: pts };
@@ -1160,7 +1161,7 @@
                 // date index (unlike the player-card mini chart, which is equidistant by design)
                 const tMin = Date.parse(allDates[0]);
                 const tMax = Date.parse(allDates[n - 1]);
-                const allRatings = allSeries.flatMap(s => s.points.map(p => p.rating));
+                const allRatings = allSeries.flatMap(s => s.points.map(p => p.delo));
 
                 const svgW = 640, svgH = 280;
                 const mL = 55, mR = 20, mT = 16, mB = 36;
@@ -1222,13 +1223,13 @@
                 // Series lines and dots
                 for (const s of allSeries) {
                     if (s.points.length >= 2) {
-                        const pts = s.points.map(p => `${xPos(p.date).toFixed(1)},${yPos(p.rating).toFixed(1)}`).join(' ');
+                        const pts = s.points.map(p => `${xPos(p.date).toFixed(1)},${yPos(p.delo).toFixed(1)}`).join(' ');
                         svgInner += `<polyline points="${pts}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" opacity="0.85"/>`;
                     }
                     for (const p of s.points) {
                         const cx = xPos(p.date).toFixed(1);
-                        const cy = yPos(p.rating).toFixed(1);
-                        svgInner += `<circle cx="${cx}" cy="${cy}" r="3" fill="${s.color}" stroke="#fff" stroke-width="1.5"><title>${esc(s.name)}: ${p.date} \u2014 ${Number(p.rating).toFixed(2)}</title></circle>`;
+                        const cy = yPos(p.delo).toFixed(1);
+                        svgInner += `<circle cx="${cx}" cy="${cy}" r="3" fill="${s.color}" stroke="#fff" stroke-width="1.5"><title>${esc(s.name)}: ${p.date} \u2014 ${Number(p.delo).toFixed(2)}</title></circle>`;
                     }
                 }
 
@@ -1254,7 +1255,7 @@
                     const last = s.points[s.points.length - 1];
                     return `<span style="display:inline-flex;align-items:center;gap:6px;font-size:0.85rem;color:#1e293b">
                         <svg width="20" height="3" style="flex-shrink:0;overflow:visible"><line x1="0" y1="1.5" x2="20" y2="1.5" stroke="${s.color}" stroke-width="2.5"/></svg>
-                        ${esc(s.name)} <span style="color:#94a3b8;font-variant-numeric:tabular-nums">${Number(last.rating).toFixed(2)}</span>
+                        ${esc(s.name)} <span style="color:#94a3b8;font-variant-numeric:tabular-nums">${Number(last.delo).toFixed(2)}</span>
                     </span>`;
                 }).join('');
 
@@ -1346,7 +1347,7 @@
                 let rated = 0;
                 for (const pl of players) {
                     const ri = pl.ri;
-                    if (!ri || ri.rating == null) continue;
+                    if (!ri || ri.delo == null) continue;
                     rated++;
                     if (ri.rank == null || !ri.total) continue;
                     const pct = ri.rank / ri.total;
@@ -1360,7 +1361,7 @@
                 let median = null;
                 if (n >= bestN) {
                     const field = players
-                        .map(pl => pl.ri?.rating == null ? TR_DEFAULT_RATING : Number(pl.ri.rating))
+                        .map(pl => pl.ri?.delo == null ? TR_DEFAULT_RATING : Number(pl.ri.delo))
                         .sort((a, b) => b - a);
                     bestAvg = field.slice(0, bestN).reduce((a, b) => a + b, 0) / bestN;
                     median = n % 2 === 1 ? field[(n - 1) / 2] : (field[n / 2 - 1] + field[n / 2]) / 2;
@@ -1994,7 +1995,7 @@
                 let chartHtml = '';
                 if (historyTableExists) {
                     const hist = query(`
-                        SELECT h.date, h.rating, h.match_count, c.name AS comp_name, v.name AS venue_name
+                        SELECT h.date, h.delo, h.match_count, c.name AS comp_name, v.name AS venue_name
                         FROM player_rating_history h
                         JOIN competitions c ON c.uuid = h.competition_uuid
                         LEFT JOIN venues v ON c.venue_uuid = v.ph_uuid
@@ -2007,7 +2008,7 @@
                         const plotW = svgW - mL - mR;
                         const plotH = svgH - mT - mB;
 
-                        const ratings = hist.map(h => h.rating);
+                        const ratings = hist.map(h => h.delo);
                         const minR = Math.min(1000, ...ratings);
                         const maxR = Math.max(1000, ...ratings);
                         const pad = (maxR - minR) * 0.1 || 20;
@@ -2028,15 +2029,15 @@
                         }).join('');
 
                         // Polyline
-                        const points = hist.map((h, i) => `${xPos(i).toFixed(1)},${yPos(h.rating).toFixed(1)}`).join(' ');
+                        const points = hist.map((h, i) => `${xPos(i).toFixed(1)},${yPos(h.delo).toFixed(1)}`).join(' ');
                         const line = `<polyline points="${points}" fill="none" stroke="#3b82f6" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
 
                         // Dots with tooltips
                         const dots = hist.map((h, i) => {
                             const cx = xPos(i).toFixed(1);
-                            const cy = yPos(h.rating).toFixed(1);
+                            const cy = yPos(h.delo).toFixed(1);
                             const venue = h.venue_name ?? h.comp_name;
-                            const tip = `${venue} (${h.date})\nDelo: ${Number(h.rating).toFixed(2)} · ${h.match_count} matches`;
+                            const tip = `${venue} (${h.date})\nDelo: ${Number(h.delo).toFixed(2)} · ${h.match_count} matches`;
                             return `<circle cx="${cx}" cy="${cy}" r="3.5" fill="#3b82f6" stroke="#fff" stroke-width="1.5"><title>${tip}</title></circle>`;
                         }).join('');
 
