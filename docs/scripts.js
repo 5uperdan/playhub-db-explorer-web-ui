@@ -282,14 +282,14 @@
             function fetchRatingInfo(playerUuid) {
                 if (!playerUuid || playerUuid === 'null') return null;
                 const pr = query(`
-                    SELECT pr.delo, pr.match_count, pr.cut_strength, pr.final_strength, pr.win_strength,
+                    SELECT pr.delo, pr.weighted_win_pc, pr.match_count, pr.cut_strength, pr.final_strength, pr.win_strength,
                       (SELECT COUNT(*) FROM player_ratings WHERE delo > pr.delo) + 1 AS rank,
                       (SELECT COUNT(*) FROM player_ratings) AS total
                     FROM player_ratings pr WHERE pr.player_uuid = ?`, [playerUuid]);
                 if (!pr.length) return null;
                 const rank = pr[0].rank, total = pr[0].total;
                 return {
-                    delo: pr[0].delo, matches: pr[0].match_count, rank: rank / total <= 1/3 ? rank : null, total,
+                    delo: pr[0].delo, weightedWinPc: pr[0].weighted_win_pc, matches: pr[0].match_count, rank: rank / total <= 1/3 ? rank : null, total,
                     strength: { cut: pr[0].cut_strength, final: pr[0].final_strength, win: pr[0].win_strength },
                 };
             }
@@ -307,7 +307,7 @@
             function buildPlayerHeader(name, ratingInfo) {
                 const tierClass = ratingInfo ? getTierClass(ratingInfo.rank, ratingInfo.total) : '';
                 const ratingStr = ratingInfo
-                    ? `<span style="font-weight:400;color:#64748b;font-size:0.85rem"> · Delo: ${Number(ratingInfo.delo).toFixed(2)}${ratingInfo.rank != null ? ` · ${ordinal(ratingInfo.rank)} of ${ratingInfo.total}` : ''} · ${ratingInfo.matches} matches</span>`
+                    ? `<span style="font-weight:400;color:#64748b;font-size:0.85rem"> · Delo: ${Number(ratingInfo.delo).toFixed(2)}${ratingInfo.rank != null ? ` · ${ordinal(ratingInfo.rank)} of ${ratingInfo.total}` : ''}${ratingInfo.weightedWinPc != null ? ` · Weighted win %: ${ratingInfo.weightedWinPc.toFixed(1)}%` : ''} · ${ratingInfo.matches} matches</span>`
                     : '';
                 return `<span class="player-name${tierClass ? ' ' + tierClass : ''}">${esc(name)}${ratingStr}</span>`;
             }
