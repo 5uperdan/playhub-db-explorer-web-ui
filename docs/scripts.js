@@ -45,8 +45,9 @@
 
             const DB_TOO_OLD_HTML = `
                 This database is too old for this version of the site. Please download the latest one:
-                <a href="https://github.com/5uperdan/playhub-db-latest/blob/main/playhub.db">full</a> or
-                <a href="https://github.com/5uperdan/playhub-db-latest-partial-anon/blob/main/playhub.db">partial permission</a>.`;
+                <a href="https://github.com/5uperdan/playhub-db-latest/blob/main/playhub.db">full</a>,
+                <a href="https://github.com/5uperdan/playhub-db-latest-partial-anon/blob/main/playhub.db">partial permission</a> or
+                <a href="https://github.com/5uperdan/playhub-db-europe">European</a>.`;
             const DB_TOO_NEW_HTML = 'This database is newer than this version of the site. Refresh the page, then open it again.';
 
             function loadDatabase(file) {
