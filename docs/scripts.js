@@ -555,11 +555,11 @@
       SELECT player_uuid, COUNT(DISTINCT competition_uuid) AS event_count FROM (
         SELECT m.player_a_uuid AS player_uuid, m.competition_uuid
         FROM matches m JOIN competitions c ON c.uuid = m.competition_uuid
-        WHERE c.is_complete = 1 ${stClause}
+        WHERE ${SET_CHAMP_ONLY} ${stClause}
         UNION ALL
         SELECT m.player_b_uuid AS player_uuid, m.competition_uuid
         FROM matches m JOIN competitions c ON c.uuid = m.competition_uuid
-        WHERE c.is_complete = 1 ${stClause}
+        WHERE ${SET_CHAMP_ONLY} ${stClause}
       ) GROUP BY player_uuid
     ) ev ON ev.player_uuid = pr.player_uuid
     LEFT JOIN (
@@ -832,11 +832,11 @@
       SELECT player_uuid, COUNT(DISTINCT competition_uuid) AS event_count FROM (
         SELECT m.player_a_uuid AS player_uuid, m.competition_uuid
         FROM matches m JOIN competitions c ON c.uuid = m.competition_uuid
-        WHERE c.is_complete = 1 ${stClause}
+        WHERE ${SET_CHAMP_ONLY} ${stClause}
         UNION ALL
         SELECT m.player_b_uuid AS player_uuid, m.competition_uuid
         FROM matches m JOIN competitions c ON c.uuid = m.competition_uuid
-        WHERE c.is_complete = 1 ${stClause}
+        WHERE ${SET_CHAMP_ONLY} ${stClause}
       ) GROUP BY player_uuid
     ) ev
     LEFT JOIN (
