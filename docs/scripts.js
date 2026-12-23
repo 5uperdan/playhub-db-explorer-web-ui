@@ -294,6 +294,47 @@
                 };
             }
 
+            /**
+             * Every player's rating as it stood before one event: a Map of player uuid to the
+             * same fields as fetchRatingInfo(), without strength. Players with no earlier event
+             * are left out, and ranks are among those who had played by then.
+             *
+             * Each player's figures are the ones stored after their previous event. Delo only
+             * changes at events, so that is exact. Weighted win % also fades with time, so it
+             * can be a fraction of a point off what it was on the day.
+             *
+             * An event that isn't in the database counts as before the others on its date.
+             */
+            function fetchRatingsBefore(eventId, date) {
+                const event = query(`
+                    SELECT c.start_date AS date, c.start_time IS NULL AS untimed, COALESCE(c.start_time, '') AS time
+                    FROM competitions c WHERE c.ph_event_id = ?`, [Number(eventId)])[0]
+                    ?? { date, untimed: -1, time: '' };
+                // Same order as the pipeline's _compute_ratings, as players can enter two events in a day.
+                const rows = query(`
+                    SELECT player_uuid, delo, weighted_win_pc, match_count FROM (
+                      SELECT h.player_uuid, h.delo, h.weighted_win_pc, h.match_count, ROW_NUMBER() OVER (
+                        PARTITION BY h.player_uuid
+                        ORDER BY c.start_date DESC, c.start_time IS NULL DESC, c.start_time DESC, c.ph_event_id DESC
+                      ) AS nth_latest
+                      FROM player_rating_history h
+                      JOIN competitions c ON c.uuid = h.competition_uuid
+                      WHERE (c.start_date, c.start_time IS NULL, COALESCE(c.start_time, ''), c.ph_event_id) < (?, ?, ?, ?)
+                    ) WHERE nth_latest = 1
+                    ORDER BY delo DESC`, [event.date, event.untimed, event.time, Number(eventId)]);
+                const total = rows.length;
+                const ratings = new Map();
+                let rank = 0;
+                rows.forEach((r, i) => {
+                    if (i === 0 || r.delo !== rows[i - 1].delo) rank = i + 1; // ties share a rank
+                    ratings.set(r.player_uuid, {
+                        delo: r.delo, weightedWinPc: r.weighted_win_pc, matches: r.match_count,
+                        rank: rank / total <= 1/3 ? rank : null, total,
+                    });
+                });
+                return ratings;
+            }
+
             function getTierClass(rank, total) {
                 if (!rank || !total) return '';
                 const pct = rank / total;
@@ -304,11 +345,12 @@
                 return '';
             }
 
-            function buildPlayerHeader(name, ratingInfo) {
+            /** unratedText: shown in place of the ratings for a player who has none. */
+            function buildPlayerHeader(name, ratingInfo, unratedText = '') {
                 const tierClass = ratingInfo ? getTierClass(ratingInfo.rank, ratingInfo.total) : '';
                 const ratingStr = ratingInfo
                     ? `<span style="font-weight:400;color:#64748b;font-size:0.85rem"> · Delo: ${Number(ratingInfo.delo).toFixed(2)}${ratingInfo.rank != null ? ` · ${ordinal(ratingInfo.rank)} of ${ratingInfo.total}` : ''}${ratingInfo.weightedWinPc != null ? ` · Weighted win %: ${ratingInfo.weightedWinPc.toFixed(1)}%` : ''} · ${ratingInfo.matches} matches</span>`
-                    : '';
+                    : unratedText ? `<span style="font-weight:400;color:#64748b;font-size:0.85rem"> · ${esc(unratedText)}</span>` : '';
                 return `<span class="player-name${tierClass ? ' ' + tierClass : ''}">${esc(name)}${ratingStr}</span>`;
             }
 
@@ -1424,9 +1466,8 @@
              * if it has to be fetched from Play Hub.
              *
              * Used when update-ratings has stored the event's Delo figures, or has
-             * deliberately left it null because fewer than 8 people played. The stored
-             * figures are ratings going INTO the event, so they replace the ones
-             * computeFieldStats derives from current ratings.
+             * deliberately left it null because fewer than 8 people played. Ratings are the
+             * ones going INTO the event.
              */
             function trStoredField(eventId) {
                 const comp = query(`
@@ -1447,6 +1488,7 @@
 
                 // The field is whoever has a match, which is also what attended_player_count
                 // holds.
+                const before = fetchRatingsBefore(eventId);
                 const players = query(`
                     SELECT p.uuid, p.name
                     FROM (${inMatches}) f
@@ -1455,7 +1497,7 @@
                       ON cr.player_uuid = p.uuid AND cr.competition_uuid = ?
                     ORDER BY cr.position IS NULL, CAST(LTRIM(cr.position, '=') AS INTEGER), LOWER(p.name)`,
                     [comp.uuid, comp.uuid, comp.uuid])
-                    .map(p => ({ displayName: p.name, name: p.name, uuid: p.uuid, ri: fetchRatingInfo(p.uuid) }));
+                    .map(p => ({ displayName: p.name, name: p.name, uuid: p.uuid, ri: before.get(p.uuid) ?? null }));
 
                 return {
                     players,
@@ -1527,7 +1569,8 @@
                 }
             }
 
-            function trPlayersFromRegistrations(registrations) {
+            /** ratingOf: player uuid -> rating info, or null without one. */
+            function trPlayersFromRegistrations(registrations, ratingOf) {
                 return registrations.map(reg => {
                     const user = reg.user ?? {};
                     const phUserId = user.id ?? null;
@@ -1544,9 +1587,15 @@
                         displayName,
                         name: row ? row.name : displayName,
                         uuid: row ? row.uuid : null,
-                        ri: row ? fetchRatingInfo(row.uuid) : null,
+                        ri: row ? ratingOf(row.uuid) : null,
                     };
                 });
+            }
+
+            /** Whether the event has been played, so its players are shown with their ratings before it. */
+            function trIsPast(entry) {
+                const today = new Date().toISOString().slice(0, 10);
+                return entry.source === 'db' || (!!entry.meta?.date && entry.meta.date < today);
             }
 
             // ── Adding and removing tournaments ──
@@ -1584,7 +1633,12 @@
                     const registrations = await fetchAllRegistrations(entry.eventId);
                     // Removed, or the database changed, while this was in flight.
                     if (!trEvents.includes(entry)) return;
-                    entry.players = trPlayersFromRegistrations(registrations);
+                    let ratingOf = fetchRatingInfo;
+                    if (trIsPast(entry)) {
+                        const before = fetchRatingsBefore(entry.eventId, entry.meta.date);
+                        ratingOf = uuid => before.get(uuid) ?? null;
+                    }
+                    entry.players = trPlayersFromRegistrations(registrations, ratingOf);
                     entry.stats = computeFieldStats(entry.players, TR_BEST_N);
                     entry.stats.difficulty = trDifficulty(entry);
                     entry.status = 'ok';
@@ -1709,16 +1763,16 @@
                   <tbody>${rows}</tbody>
                 </table></div>
                 <p class="tr-note">Ranks compare the Best-${TR_BEST_N} avg Delo, or the Median Delo of the whole field, with completed events in that set; 1st is the hardest. Unrated players count at ${TR_DEFAULT_RATING}. These figures need at least ${TR_BEST_N} players, and an upcoming event's ranks will move as people sign up.</p>
-                ${trEvents.some(e => e.source === 'db') ? `<p class="tr-note">For completed events, Best-${TR_BEST_N} avg Delo and Median Delo use ratings going into the event. Everything else uses current ratings.</p>` : ''}`;
+                ${trEvents.some(trIsPast) ? '<p class="tr-note">Past events use ratings and ranks from just before the event.</p>' : ''}`;
             }
 
-            function trPlayerCardHtml(pl) {
+            function trPlayerCardHtml(pl, isPast) {
                 const inDb = pl.uuid != null;
                 const bodyId = `tr-pbody-${esc(pl.uuid ?? pl.displayName.replace(/\W/g, '_'))}`;
                 return `
                     <div class="player-card${inDb ? '' : ' tr-unknown'}" data-uuid="${esc(pl.uuid)}">
                       <div class="player-card-header" onclick="trTogglePlayer(this)">
-                        ${buildPlayerHeader(pl.name, pl.ri)}
+                        ${buildPlayerHeader(pl.name, pl.ri, isPast && inDb ? 'no earlier matches' : '')}
                         <span class="chevron">${inDb ? '▼' : '—'}</span>
                       </div>
                       <div class="player-card-body" id="${bodyId}">
@@ -1910,13 +1964,14 @@
 
                 const found = entry.players.filter(p => p.uuid != null).length;
                 headEl.innerHTML = `<h3 class="tr-cards-title">Players at ${where}
-                    <span class="muted" style="font-weight:400;font-size:0.85rem">(${entry.players.length} players · ${found} found in database)</span></h3>`;
+                    <span class="muted" style="font-weight:400;font-size:0.85rem">(${entry.players.length} players · ${found} found in database)</span></h3>
+                    ${trIsPast(entry) ? '<p class="tr-note" style="margin:-0.35rem 0 0.6rem">Delo, rank, weighted win % and matches are from just before this event.</p>' : ''}`;
                 if (!entry.players.length) {
                     resultsEl.innerHTML = '<div class="empty">No registrations found for this event.</div>';
                     copyRow.style.display = 'none';
                     return;
                 }
-                resultsEl.innerHTML = entry.players.map(trPlayerCardHtml).join('');
+                resultsEl.innerHTML = entry.players.map(pl => trPlayerCardHtml(pl, trIsPast(entry))).join('');
                 copyRow.style.display = found > 0 ? '' : 'none';
             }
 
