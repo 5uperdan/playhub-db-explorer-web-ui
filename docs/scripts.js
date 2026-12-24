@@ -92,6 +92,7 @@
                 document.getElementById('upload-screen').style.display = 'none';
                 document.getElementById('app').style.display = 'block';
                 resetTournamentComparison();
+                resetH2H();
                 renderCompetitions();
             }
 
@@ -2401,6 +2402,111 @@
                 });
             }
 
+            // Players are specific to a database, so a newly loaded one starts empty
+            function resetH2H() {
+                h2hState[0] = h2hState[1] = null;
+                document.getElementById('h2h-p1').value = '';
+                document.getElementById('h2h-p2').value = '';
+                renderH2H();
+                renderDeloGapChart();
+            }
+
+            // ── Delo gap: how often the higher-rated player wins ──
+            // The pipeline fills both tables (update-ratings). Databases from before they
+            // existed still load, and simply have no chart or estimate.
+            function deloGapData() {
+                const tables = query(`SELECT name FROM sqlite_master WHERE name IN ('delo_gap_results', 'delo_gap_curve')`);
+                if (tables.length < 2) return { groups: [], scale: null };
+                return {
+                    groups: query(`SELECT gap_from, matches, higher_rated_wins FROM delo_gap_results ORDER BY gap_from`),
+                    // No row when the country has too few matches for a reliable curve
+                    scale: query(`SELECT scale FROM delo_gap_curve`)[0]?.scale ?? null,
+                };
+            }
+
+            const deloGapChance = (gap, scale) => 1 / (1 + 10 ** (-gap / scale));
+
+            function h2hEstimateHTML(p1, p2) {
+                const { scale } = deloGapData();
+                const rating = p => query(`SELECT delo, match_count FROM player_ratings WHERE player_uuid = ?`, [p.uuid])[0];
+                const r1 = rating(p1), r2 = rating(p2);
+                if (scale === null || !r1 || !r2) return '';
+
+                const p1Chance = deloGapChance(r1.delo - r2.delo, scale);
+                const p1Ahead = p1Chance >= 0.5;
+                const percent = Math.round(100 * Math.max(p1Chance, 1 - p1Chance));
+                const favourite = `<span class="${p1Ahead ? 'h2h-p1' : 'h2h-p2'}" style="font-weight:600">${esc((p1Ahead ? p1 : p2).name)}</span>`;
+                const verdict = percent === 50 ? 'their next match looks even' : `${favourite} has about a ${percent}% chance in their next match`;
+
+                // The curve only comes from players with 20 or more decisive matches
+                const newer = [[p1, r1], [p2, r2]].filter(([, r]) => r.match_count < 20).map(([p]) => esc(p.name));
+                const caution = newer.length
+                    ? `<div class="h2h-meta">Less reliable, as ${newer.join(' and ')} ${newer.length > 1 ? 'have' : 'has'} played under 20 matches.</div>`
+                    : '';
+                return `<div class="h2h-estimate">On Delo (${Math.round(r1.delo)} v ${Math.round(r2.delo)}), ${verdict}.</div>${caution}`;
+            }
+
+            function renderDeloGapChart() {
+                const GROUP = 50, MIN_MATCHES = 30;
+                const el = document.getElementById('h2h-gap-chart');
+                const { groups, scale } = deloGapData();
+                const total = groups.reduce((sum, g) => sum + g.matches, 0);
+
+                // Stored in tens, shown in fifties: smaller groups are too noisy to read
+                const byGroup = new Map();
+                for (const g of groups) {
+                    const from = Math.floor(g.gap_from / GROUP) * GROUP;
+                    const t = byGroup.get(from) ?? { from, matches: 0, wins: 0, gapSum: 0 };
+                    t.matches += g.matches;
+                    t.wins += g.higher_rated_wins;
+                    t.gapSum += (g.gap_from + 5) * g.matches;
+                    byGroup.set(from, t);
+                }
+                const points = [...byGroup.values()].filter(t => t.matches >= MIN_MATCHES).map(t => {
+                    const rate = t.wins / t.matches;
+                    return { ...t, rate, gap: t.gapSum / t.matches, margin: 1.96 * Math.sqrt(rate * (1 - rate) / t.matches) };
+                });
+                if (!points.length) { el.innerHTML = ''; return; }
+
+                const svgW = 720, svgH = 300, mL = 45, mR = 15, mT = 15, mB = 40;
+                const plotW = svgW - mL - mR, plotH = svgH - mT - mB;
+                const maxGap = Math.max(...points.map(p => p.from)) + GROUP;
+                const minRate = Math.min(0.5, Math.floor(10 * Math.min(...points.map(p => p.rate - p.margin))) / 10);
+                const xPos = gap => (mL + plotW * gap / maxGap).toFixed(1);
+                const yPos = rate => (mT + plotH * (1 - (rate - minRate) / (1 - minRate))).toFixed(1);
+
+                let inner = '';
+                for (let pc = Math.round(minRate * 100); pc <= 100; pc += 10) {
+                    const y = yPos(pc / 100);
+                    inner += `<line x1="${mL}" y1="${y}" x2="${mL + plotW}" y2="${y}" stroke="#f1f5f9"/>`;
+                    inner += `<text x="${mL - 6}" y="${+y + 4}" text-anchor="end" font-size="10" fill="#64748b">${pc}%</text>`;
+                }
+                for (let gap = 0; gap <= maxGap; gap += GROUP) {
+                    inner += `<text x="${xPos(gap)}" y="${svgH - 24}" text-anchor="middle" font-size="10" fill="#64748b">${gap}</text>`;
+                }
+                inner += `<text x="${mL + plotW / 2}" y="${svgH - 6}" text-anchor="middle" font-size="11" fill="#64748b">Delo gap between the players</text>`;
+                if (scale !== null) {
+                    const line = Array.from({ length: 101 }, (_, i) => maxGap * i / 100)
+                        .map(gap => `${xPos(gap)},${yPos(deloGapChance(gap, scale))}`).join(' ');
+                    inner += `<polyline points="${line}" fill="none" stroke="#3b82f6" stroke-width="2"/>`;
+                }
+                for (const p of points) {
+                    const x = xPos(p.gap);
+                    inner += `<line x1="${x}" y1="${yPos(Math.min(1, p.rate + p.margin))}" x2="${x}" y2="${yPos(p.rate - p.margin)}" stroke="#94a3b8"/>`;
+                    inner += `<circle cx="${x}" cy="${yPos(p.rate)}" r="4" fill="#1e293b"><title>Gap ${p.from}–${p.from + GROUP - 1}: higher-rated player won ${p.wins.toLocaleString()} of ${p.matches.toLocaleString()} (${(100 * p.rate).toFixed(1)}%)</title></circle>`;
+                }
+
+                el.innerHTML = `<div class="gap-chart">
+                    <h3>How often the higher-rated player wins</h3>
+                    <p class="controls-note" style="margin-bottom:0.75rem">
+                        From ${total.toLocaleString()} matches where both players had already played 20 or more, using ratings from before the event. Draws are left out.
+                        Dots are actual results in groups of ${GROUP} points, with their margin of error.
+                        ${scale !== null ? 'The line is the curve that fits them best.' : 'There are too few matches so far to fit a reliable curve.'}
+                    </p>
+                    <svg viewBox="0 0 ${svgW} ${svgH}" style="width:100%;display:block" role="img" aria-label="Win rate of the higher-rated player by Delo gap">${inner}</svg>
+                </div>`;
+            }
+
             function renderH2H() {
                 const summaryEl = document.getElementById('h2h-summary');
                 const resultsEl = document.getElementById('h2h-results');
@@ -2430,7 +2536,7 @@
                 `, [p1.uuid, p2.uuid, p2.uuid, p1.uuid]);
 
                 if (!matches.length) {
-                    summaryEl.innerHTML = `<p style="color:#64748b;font-size:0.9rem">No matches found between ${esc(p1.name)} and ${esc(p2.name)}.</p>`;
+                    summaryEl.innerHTML = `<p style="color:#64748b;font-size:0.9rem">No matches found between ${esc(p1.name)} and ${esc(p2.name)}.</p>${h2hEstimateHTML(p1, p2)}`;
                     resultsEl.innerHTML = '';
                     return;
                 }
@@ -2448,6 +2554,7 @@
                             <span class="h2h-pname h2h-p2">${esc(p2.name)}</span>
                         </div>
                         <div class="h2h-meta">${total} match${total !== 1 ? 'es' : ''} · ${p1Wins} win${p1Wins !== 1 ? 's' : ''} for ${esc(p1.name)} · ${p2Wins} win${p2Wins !== 1 ? 's' : ''} for ${esc(p2.name)}${draws ? ` · ${draws} draw${draws !== 1 ? 's' : ''}` : ''}</div>
+                        ${h2hEstimateHTML(p1, p2)}
                     </div>`;
 
                 // Group by competition

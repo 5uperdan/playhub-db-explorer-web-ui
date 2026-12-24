@@ -522,6 +522,23 @@
             color: #64748b;
         }
 
+        .h2h-estimate {
+            font-size: 0.9rem;
+            color: #1e293b;
+            margin-top: 0.6rem;
+        }
+
+        .gap-chart {
+            max-width: 720px;
+            margin-top: 2rem;
+        }
+
+        .gap-chart h3 {
+            font-size: 0.95rem;
+            font-weight: 600;
+            margin-bottom: 0.25rem;
+        }
+
         .h2h-comp {
             background: #fff;
             border: 1px solid #e2e8f0;
