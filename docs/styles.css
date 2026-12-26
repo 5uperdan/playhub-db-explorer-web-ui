@@ -99,6 +99,62 @@
             font-size: 0.875rem;
         }
 
+        /* ── Loading animation ──
+           Only opacity and transform are animated, as browsers can keep those moving
+           while a query blocks the page. The delay stops it flashing for quick work. */
+        #loading {
+            display: none;
+            position: fixed;
+            inset: 0;
+            z-index: 100;
+            align-items: center;
+            justify-content: center;
+            background: rgba(241, 245, 249, 0.7);
+            pointer-events: none;
+            animation: loading-in 0.15s 0.12s both;
+        }
+
+        #loading.on {
+            display: flex;
+        }
+
+        .loading-box {
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+            padding: 0.875rem 1.25rem;
+            background: #fff;
+            border: 1px solid #e2e8f0;
+            border-radius: 8px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+            font-size: 0.95rem;
+            color: #475569;
+        }
+
+        .spinner {
+            width: 1.25rem;
+            height: 1.25rem;
+            border: 3px solid #dbeafe;
+            border-top-color: #2563eb;
+            border-radius: 50%;
+            animation: spin 0.8s linear infinite;
+            will-change: transform;
+        }
+
+        @keyframes loading-in {
+            from { opacity: 0; }
+        }
+
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            .spinner {
+                animation: none;
+            }
+        }
+
         /* ── App shell ── */
         #app {
             display: none;
